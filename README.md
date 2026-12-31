@@ -1,7 +1,7 @@
 Nuvio manifest URL:
 
 ```text
-https://raw.githubusercontent.com/UnTizio/NuvioPlugin/main/manifest.json
+https://raw.githubusercontent.com/UnTizio/hadughadigdnagbnv/refs/heads/main/manifest.json
 ```
 
 • No content is distributed from this repository.
