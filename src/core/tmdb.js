@@ -88,19 +88,6 @@ export async function resolveMedia(tmdbId, mediaType, season, episode) {
       if (n >= 0) result.seasonEpisodeCounts[n] = toInt(s.episode_count, 0);
     }
     result.absoluteEpisode = absolute;
-
-    if (seasonNumber >= 0 && episodeNumber > 0) {
-      try {
-        const seasonData = await tmdb(`/tv/${id}/season/${seasonNumber}`);
-        const ep = (seasonData.episodes || []).find((e) => toInt(e.episode_number, -1) === episodeNumber);
-        if (ep) {
-          result.episodeTitle = ep.name || '';
-          result.episodeAirDate = ep.air_date || '';
-        }
-      } catch (_) {
-        // Episode metadata is optional; title/year matching still works.
-      }
-    }
   }
 
   return result;

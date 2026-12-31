@@ -149,6 +149,7 @@ async function request(url, options = {}) {
   let currentHeaders = { ...headers };
   if (referer) setHeader(currentHeaders, "Referer", referer);
   const shouldFollow = followRedirects !== void 0 ? followRedirects : redirect !== "manual";
+  const nativeFollow = shouldFollow && !jar && options.manualRedirects !== true;
   for (let hop = 0; ; hop++) {
     const requestHeaders = { ...currentHeaders };
     if (!hasHeader(requestHeaders, "user-agent")) setHeader(requestHeaders, "User-Agent", DEFAULT_UA);
@@ -165,7 +166,7 @@ async function request(url, options = {}) {
           method: currentMethod,
           headers: requestHeaders,
           body: currentMethod === "GET" || currentMethod === "HEAD" ? void 0 : currentBody,
-          redirect: "manual"
+          redirect: nativeFollow ? "follow" : "manual"
         }),
         timeout,
         currentUrl
@@ -181,7 +182,7 @@ async function request(url, options = {}) {
     const location = headerValue(res.headers, "location");
     if (shouldFollow && [301, 302, 303, 307, 308].includes(res.status) && location) {
       if (hop >= maxRedirects) throw new HttpError(`Too many redirects: ${url}`, res.status, currentUrl);
-      currentUrl = new URL(location, currentUrl).href;
+      currentUrl = new URL(location, res.url || currentUrl).href;
       if (res.status === 303 || (res.status === 301 || res.status === 302) && currentMethod === "POST") {
         currentMethod = "GET";
         currentBody = void 0;
@@ -193,7 +194,7 @@ async function request(url, options = {}) {
     const result = {
       ok: res.status >= 200 && res.status < 300,
       status: res.status,
-      url: currentUrl,
+      url: res.url || currentUrl,
       headers: copyHeaders(res.headers),
       text,
       data: parseBody(text)
@@ -312,17 +313,6 @@ async function resolveMedia(tmdbId, mediaType, season, episode) {
       if (n >= 0) result.seasonEpisodeCounts[n] = toInt(s.episode_count, 0);
     }
     result.absoluteEpisode = absolute;
-    if (seasonNumber >= 0 && episodeNumber > 0) {
-      try {
-        const seasonData = await tmdb(`/tv/${id}/season/${seasonNumber}`);
-        const ep = (seasonData.episodes || []).find((e) => toInt(e.episode_number, -1) === episodeNumber);
-        if (ep) {
-          result.episodeTitle = ep.name || "";
-          result.episodeAirDate = ep.air_date || "";
-        }
-      } catch (_) {
-      }
-    }
   }
   return result;
 }
@@ -433,7 +423,7 @@ function stripDiacritics(value) {
   return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 }
 function normalizeTitle(value) {
-  return stripDiacritics(value).toLowerCase().replace(/&/g, " e ").replace(/[’'`´]/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  return stripDiacritics(value).toLowerCase().replace(/&/g, " e ").replace(/[\u2018\u2019\u02BC\u0060\u00B4']/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
 }
 function stripSeasonMarkers(value) {
   return String(value || "").replace(/\b(?:season|stagione)\s*[.\-_]?\s*\d{1,2}\b/gi, " ").replace(/\b\d{1,2}(?:nd|rd|th)\s+season\b/gi, " ").replace(/(^|[\s([\-–—])s\s*\d{1,2}(?=$|[\s)\]])/gi, " ").replace(/\s+/g, " ").trim();
@@ -448,10 +438,10 @@ function seasonFromTitle(value) {
   return m ? toInt(m[1], 0) : 0;
 }
 function cleanQuery(value) {
-  return String(value || "").normalize("NFC").replace(/[’'`´]/g, "").replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_]+/g, " ").replace(/\s+/g, " ").trim();
+  return String(value || "").normalize("NFC").replace(/[\u2018\u2019\u02BC\u0060\u00B4']/g, "").replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_-]+/g, " ").replace(/\s+/g, " ").trim();
 }
 function splitTitleParts(value) {
-  const text = String(value || "").replace(/[~–—−|/\\:;()\[\]{}]+/g, "|").replace(/\s+-\s+/g, "|");
+  const text = String(value || "").replace(/[~–—−|/\\:;()\[\]{}]+/g, "|").replace(/\s+-+/g, "|").replace(/-+\s+/g, "|").replace(/^-+|-+$/g, "").replace(/\s+-\s+/g, "|");
   return uniq(
     text.split("|").map((part) => part.replace(/\s+/g, " ").replace(/^[\s\-'"]+|[\s\-'"]+$/g, "").trim()).filter(Boolean)
   );
@@ -642,26 +632,33 @@ async function findTitleCandidates(media, searchFn, info, options = {}) {
   var _a, _b, _c, _d, _e;
   const queries = options.queries || buildSearchQueries(media, options);
   const seen = /* @__PURE__ */ new Map();
+  const batchSize = Math.max(1, options.batchSize || 3);
+  const maxQueries = Math.min(queries.length, options.maxQueries || queries.length);
   let ranked = [];
   let tried = 0;
-  for (const query of queries) {
-    tried++;
-    try {
-      const items = await searchFn(query) || [];
+  for (let start = 0; start < maxQueries; start += batchSize) {
+    const batch = queries.slice(start, Math.min(start + batchSize, maxQueries));
+    const batches = await Promise.all(batch.map(async (query) => {
+      try {
+        return await searchFn(query) || [];
+      } catch (err) {
+        if (options.onError) options.onError(query, err);
+        return [];
+      }
+    }));
+    tried += batch.length;
+    for (const items of batches) {
       for (const item of items) {
         if (options.filter && !options.filter(item)) continue;
         const meta = info(item) || {};
         const key = (_c = (_b = (_a = meta.key) != null ? _a : meta.url) != null ? _b : meta.id) != null ? _c : JSON.stringify(item);
         if (!seen.has(key)) seen.set(key, item);
       }
-    } catch (err) {
-      if (options.onError) options.onError(query, err);
     }
     ranked = rankMatches(media, [...seen.values()], info, options);
     if (ranked.length && ranked[0].score >= ((_d = options.stopScore) != null ? _d : 0.86) && ranked[0].titleScore >= ((_e = options.stopTitle) != null ? _e : 0.78)) {
       break;
     }
-    if (options.maxQueries && tried >= options.maxQueries) break;
   }
   return { candidates: ranked, queriesTried: tried };
 }
@@ -774,21 +771,23 @@ async function resolveStreamQuality(stream, options = {}) {
 async function finalizeStreams(streams, context = {}) {
   const list = cleanStreams(streams);
   const cache2 = /* @__PURE__ */ new Map();
+  const qualities = await Promise.all(list.map(async (stream) => {
+    if (stream.quality && stream.quality !== "Auto") return stream.quality;
+    let pending = cache2.get(stream.url);
+    if (!pending) {
+      pending = resolveStreamQuality(stream, context);
+      cache2.set(stream.url, pending);
+    }
+    return await pending || stream.quality || "Auto";
+  }));
   const out = [];
-  for (const stream of list) {
+  for (let i = 0; i < list.length; i++) {
+    const stream = list[i];
     const meta = stream._meta || {};
     const provider = meta.provider || context.provider || "";
     const audio = meta.audio || context.audio || "";
     const episodeTitle = meta.episodeTitle || context.episodeTitle || "";
-    if (!stream.quality || stream.quality === "Auto") {
-      let pending = cache2.get(stream.url);
-      if (!pending) {
-        pending = resolveStreamQuality(stream, context);
-        cache2.set(stream.url, pending);
-      }
-      const quality = await pending;
-      if (quality) stream.quality = quality;
-    }
+    if (qualities[i]) stream.quality = qualities[i];
     if (provider) stream.name = formatStreamName(provider, audio, stream.quality);
     if (episodeTitle && !String(stream.title || "").includes(episodeTitle)) {
       stream.title = [episodeTitle, stream.title].filter(Boolean).join(" \xB7 ");
@@ -918,27 +917,52 @@ function siteHeaders(session, extra = {}) {
     ...extra
   };
 }
-async function openSite() {
-  for (const root of siteCandidates()) {
-    const jar = new CookieJar();
-    const main = root + LANG;
-    try {
-      const archive = await get(main + "/archive", { jar, timeout: 12e3, headers: { "User-Agent": UA } });
-      const page = archive.ok ? parseInertia(archive.text) : null;
-      if (!page || !page.version) continue;
-      const csrf = await get(root + "sanctum/csrf-cookie", {
-        jar,
-        timeout: 1e4,
-        headers: { "User-Agent": UA, Referer: main + "/", "X-Requested-With": "XMLHttpRequest" }
-      });
-      if (!csrf.ok && !jar.cookies.size) continue;
-      const xsrf = jar.cookies.get("XSRF-TOKEN") ? decodeURIComponent(jar.cookies.get("XSRF-TOKEN")) : "";
-      return { root, main, jar, version: page.version, xsrf };
-    } catch (err) {
-      console.warn("[StreamingCommunity] site unavailable:", root, err.message);
-    }
+async function openSiteAt(root) {
+  const jar = new CookieJar();
+  const main = root + LANG;
+  try {
+    const archive = await get(main + "/archive", { jar, timeout: 12e3, headers: { "User-Agent": UA } });
+    const page = archive.ok ? parseInertia(archive.text) : null;
+    if (!page || !page.version) return null;
+    const originMatch = String(archive.url || main).match(/^https?:\/\/[^/]+/i);
+    const finalRoot = originMatch ? `${originMatch[0]}/` : root;
+    const finalMain = finalRoot + LANG;
+    const csrf = await get(finalRoot + "sanctum/csrf-cookie", {
+      jar,
+      timeout: 1e4,
+      headers: { "User-Agent": UA, Referer: finalMain + "/", "X-Requested-With": "XMLHttpRequest" }
+    });
+    if (!csrf.ok && !jar.cookies.size) return null;
+    const xsrf = jar.cookies.get("XSRF-TOKEN") ? decodeURIComponent(jar.cookies.get("XSRF-TOKEN")) : "";
+    return { root: finalRoot, main: finalMain, jar, version: page.version, xsrf };
+  } catch (err) {
+    console.warn("[StreamingCommunity] site unavailable:", root, err.message);
+    return null;
   }
-  return null;
+}
+function openSite() {
+  return new Promise((resolve) => {
+    const candidates = siteCandidates();
+    let pending = candidates.length;
+    let settled = false;
+    if (!pending) {
+      resolve(null);
+      return;
+    }
+    const run = async (root) => {
+      try {
+        const session = await openSiteAt(root);
+        if (session && !settled) {
+          settled = true;
+          resolve(session);
+        }
+      } finally {
+        pending--;
+        if (!settled && pending === 0) resolve(null);
+      }
+    };
+    for (const root of candidates) run(root);
+  });
 }
 async function searchSite(session, query) {
   var _a;
@@ -997,11 +1021,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       const wantedSeason = media.season || 1;
       const wantedEpisode = media.episode || 1;
       const props = await titlePage(session, title, wantedSeason);
-      let loaded = props.loadedSeason;
-      if (!loaded || toInt(loaded.number, -1) !== wantedSeason) {
-        const bySeason = await titlePage(session, title, wantedSeason);
-        loaded = bySeason.loadedSeason;
-      }
+      const loaded = props.loadedSeason;
       target = ((loaded == null ? void 0 : loaded.episodes) || []).find((ep) => toInt(ep.number, -1) === wantedEpisode);
       if (!target) {
         console.warn(`[StreamingCommunity] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);

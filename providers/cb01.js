@@ -129,6 +129,7 @@ async function request(url, options = {}) {
   let currentHeaders = { ...headers2 };
   if (referer) setHeader(currentHeaders, "Referer", referer);
   const shouldFollow = followRedirects !== void 0 ? followRedirects : redirect !== "manual";
+  const nativeFollow = shouldFollow && !jar && options.manualRedirects !== true;
   for (let hop = 0; ; hop++) {
     const requestHeaders = { ...currentHeaders };
     if (!hasHeader(requestHeaders, "user-agent")) setHeader(requestHeaders, "User-Agent", DEFAULT_UA);
@@ -145,7 +146,7 @@ async function request(url, options = {}) {
           method: currentMethod,
           headers: requestHeaders,
           body: currentMethod === "GET" || currentMethod === "HEAD" ? void 0 : currentBody,
-          redirect: "manual"
+          redirect: nativeFollow ? "follow" : "manual"
         }),
         timeout,
         currentUrl
@@ -161,7 +162,7 @@ async function request(url, options = {}) {
     const location = headerValue(res.headers, "location");
     if (shouldFollow && [301, 302, 303, 307, 308].includes(res.status) && location) {
       if (hop >= maxRedirects) throw new HttpError(`Too many redirects: ${url}`, res.status, currentUrl);
-      currentUrl = new URL(location, currentUrl).href;
+      currentUrl = new URL(location, res.url || currentUrl).href;
       if (res.status === 303 || (res.status === 301 || res.status === 302) && currentMethod === "POST") {
         currentMethod = "GET";
         currentBody = void 0;
@@ -173,7 +174,7 @@ async function request(url, options = {}) {
     const result = {
       ok: res.status >= 200 && res.status < 300,
       status: res.status,
-      url: currentUrl,
+      url: res.url || currentUrl,
       headers: copyHeaders(res.headers),
       text,
       data: parseBody(text)
@@ -236,6 +237,24 @@ function cleanText(value) {
 }
 
 // src/core/util.js
+async function mapLimit(items, limit, fn) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit || 1), list.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= list.length) return;
+      try {
+        results[index] = await fn(list[index], index);
+      } catch (_) {
+        results[index] = void 0;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 function uniq(values) {
   return [...new Set(values.filter((value) => value !== void 0 && value !== null && value !== ""))];
 }
@@ -331,17 +350,6 @@ async function resolveMedia(tmdbId, mediaType, season, episode) {
       if (n >= 0) result.seasonEpisodeCounts[n] = toInt(s.episode_count, 0);
     }
     result.absoluteEpisode = absolute;
-    if (seasonNumber >= 0 && episodeNumber > 0) {
-      try {
-        const seasonData = await tmdb(`/tv/${id}/season/${seasonNumber}`);
-        const ep = (seasonData.episodes || []).find((e) => toInt(e.episode_number, -1) === episodeNumber);
-        if (ep) {
-          result.episodeTitle = ep.name || "";
-          result.episodeAirDate = ep.air_date || "";
-        }
-      } catch (_) {
-      }
-    }
   }
   return result;
 }
@@ -452,7 +460,7 @@ function stripDiacritics(value) {
   return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 }
 function normalizeTitle(value) {
-  return stripDiacritics(value).toLowerCase().replace(/&/g, " e ").replace(/[’'`´]/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  return stripDiacritics(value).toLowerCase().replace(/&/g, " e ").replace(/[\u2018\u2019\u02BC\u0060\u00B4']/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
 }
 function stripSeasonMarkers(value) {
   return String(value || "").replace(/\b(?:season|stagione)\s*[.\-_]?\s*\d{1,2}\b/gi, " ").replace(/\b\d{1,2}(?:nd|rd|th)\s+season\b/gi, " ").replace(/(^|[\s([\-–—])s\s*\d{1,2}(?=$|[\s)\]])/gi, " ").replace(/\s+/g, " ").trim();
@@ -467,10 +475,10 @@ function seasonFromTitle(value) {
   return m ? toInt(m[1], 0) : 0;
 }
 function cleanQuery(value) {
-  return String(value || "").normalize("NFC").replace(/[’'`´]/g, "").replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_]+/g, " ").replace(/\s+/g, " ").trim();
+  return String(value || "").normalize("NFC").replace(/[\u2018\u2019\u02BC\u0060\u00B4']/g, "").replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_-]+/g, " ").replace(/\s+/g, " ").trim();
 }
 function splitTitleParts(value) {
-  const text = String(value || "").replace(/[~–—−|/\\:;()\[\]{}]+/g, "|").replace(/\s+-\s+/g, "|");
+  const text = String(value || "").replace(/[~–—−|/\\:;()\[\]{}]+/g, "|").replace(/\s+-+/g, "|").replace(/-+\s+/g, "|").replace(/^-+|-+$/g, "").replace(/\s+-\s+/g, "|");
   return uniq(
     text.split("|").map((part) => part.replace(/\s+/g, " ").replace(/^[\s\-'"]+|[\s\-'"]+$/g, "").trim()).filter(Boolean)
   );
@@ -661,26 +669,33 @@ async function findTitleCandidates(media, searchFn, info, options = {}) {
   var _a, _b, _c, _d, _e;
   const queries = options.queries || buildSearchQueries(media, options);
   const seen = /* @__PURE__ */ new Map();
+  const batchSize = Math.max(1, options.batchSize || 3);
+  const maxQueries = Math.min(queries.length, options.maxQueries || queries.length);
   let ranked = [];
   let tried = 0;
-  for (const query of queries) {
-    tried++;
-    try {
-      const items = await searchFn(query) || [];
+  for (let start = 0; start < maxQueries; start += batchSize) {
+    const batch = queries.slice(start, Math.min(start + batchSize, maxQueries));
+    const batches = await Promise.all(batch.map(async (query) => {
+      try {
+        return await searchFn(query) || [];
+      } catch (err) {
+        if (options.onError) options.onError(query, err);
+        return [];
+      }
+    }));
+    tried += batch.length;
+    for (const items of batches) {
       for (const item of items) {
         if (options.filter && !options.filter(item)) continue;
         const meta = info(item) || {};
         const key = (_c = (_b = (_a = meta.key) != null ? _a : meta.url) != null ? _b : meta.id) != null ? _c : JSON.stringify(item);
         if (!seen.has(key)) seen.set(key, item);
       }
-    } catch (err) {
-      if (options.onError) options.onError(query, err);
     }
     ranked = rankMatches(media, [...seen.values()], info, options);
     if (ranked.length && ranked[0].score >= ((_d = options.stopScore) != null ? _d : 0.86) && ranked[0].titleScore >= ((_e = options.stopTitle) != null ? _e : 0.78)) {
       break;
     }
-    if (options.maxQueries && tried >= options.maxQueries) break;
   }
   return { candidates: ranked, queriesTried: tried };
 }
@@ -793,21 +808,23 @@ async function resolveStreamQuality(stream, options = {}) {
 async function finalizeStreams(streams, context = {}) {
   const list = cleanStreams(streams);
   const cache2 = /* @__PURE__ */ new Map();
+  const qualities = await Promise.all(list.map(async (stream) => {
+    if (stream.quality && stream.quality !== "Auto") return stream.quality;
+    let pending = cache2.get(stream.url);
+    if (!pending) {
+      pending = resolveStreamQuality(stream, context);
+      cache2.set(stream.url, pending);
+    }
+    return await pending || stream.quality || "Auto";
+  }));
   const out = [];
-  for (const stream of list) {
+  for (let i = 0; i < list.length; i++) {
+    const stream = list[i];
     const meta = stream._meta || {};
     const provider = meta.provider || context.provider || "";
     const audio = meta.audio || context.audio || "";
     const episodeTitle = meta.episodeTitle || context.episodeTitle || "";
-    if (!stream.quality || stream.quality === "Auto") {
-      let pending = cache2.get(stream.url);
-      if (!pending) {
-        pending = resolveStreamQuality(stream, context);
-        cache2.set(stream.url, pending);
-      }
-      const quality = await pending;
-      if (quality) stream.quality = quality;
-    }
+    if (qualities[i]) stream.quality = qualities[i];
     if (provider) stream.name = formatStreamName(provider, audio, stream.quality);
     if (episodeTitle && !String(stream.title || "").includes(episodeTitle)) {
       stream.title = [episodeTitle, stream.title].filter(Boolean).join(" \xB7 ");
@@ -819,26 +836,49 @@ async function finalizeStreams(streams, context = {}) {
 }
 
 // src/providers/cb01.js
-var SITE_CANDIDATES = ["https://cb01official.uno", "https://cb01uno.today"];
+var SITE_CANDIDATES = [
+  "https://cb01official.uno",
+  "https://cb01one.com",
+  "https://cb01one.org",
+  "https://cb01uno.today"
+];
 var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
 function headers(extra = {}) {
   return { "User-Agent": UA, "Accept-Language": "it-IT,it;q=0.9,en;q=0.8", ...extra };
 }
 var rootPromise = null;
-async function openRoot() {
+async function probeRoot(root) {
+  try {
+    const res = await get(root + "/", { headers: headers() });
+    const html = res.text || "";
+    if (!res.ok || /Sito Illegale/i.test(html)) return "";
+    if (!/sequex-(?:one-columns|main-container)/i.test(html)) return "";
+    const origin = String(res.url || root).match(/^https?:\/\/[^/]+/i);
+    return origin ? origin[0] : root;
+  } catch (err) {
+    console.warn("[CB01] site unavailable:", root, err.message);
+    return "";
+  }
+}
+function openRoot() {
   if (!rootPromise) {
-    rootPromise = (async () => {
-      for (const root of SITE_CANDIDATES) {
+    rootPromise = new Promise((resolve) => {
+      let pending = SITE_CANDIDATES.length;
+      let settled = false;
+      const run = async (root) => {
         try {
-          const res = await get(root + "/", { headers: headers() });
-          const html = res.text || "";
-          if (res.ok && !/Sito Illegale/i.test(html) && /sequex|cb01/i.test(html)) return root;
-        } catch (err) {
-          console.warn("[CB01] site unavailable:", root, err.message);
+          const origin = await probeRoot(root);
+          if (origin && !settled) {
+            settled = true;
+            resolve(origin);
+          }
+        } finally {
+          pending--;
+          if (!settled && pending === 0) resolve("");
         }
-      }
-      return "";
-    })();
+      };
+      for (const root of SITE_CANDIDATES) run(root);
+    });
   }
   return rootPromise;
 }
@@ -861,6 +901,15 @@ function parsePosts(html) {
     } catch (_2) {
     }
   });
+  if (!posts.length) {
+    $("article, .post, .movie").each((_, el) => {
+      const anchor = $(el).find("h2 a, h3 a, a[href]").first();
+      const href = anchor.attr("href") || "";
+      const title = cleanText(anchor.text() || $(el).find("img").attr("alt") || "");
+      if (!href || !title || posts.some((post2) => post2.permalink === href)) return;
+      posts.push({ title, permalink: href });
+    });
+  }
   return posts;
 }
 async function findCandidates(root, media) {
@@ -1091,35 +1140,32 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         const resolved = await resolveEpisodeLink(uprot, wantedEpisode);
         links = resolved ? [resolved] : links;
       } else {
-        const resolved = [];
-        for (const link of links) {
+        const resolved = await mapLimit(links, 4, async (link) => {
           try {
-            const out = await resolveEpisodeLink(link, wantedEpisode);
-            if (out) resolved.push(out);
+            return await resolveEpisodeLink(link, wantedEpisode);
           } catch (err) {
             console.warn("[CB01] link resolve failed:", err.message);
+            return "";
           }
-        }
-        links = resolved;
+        });
+        links = resolved.filter(Boolean);
       }
     } else {
       const raw = parseMovieLinks(html);
-      const resolved = [];
-      for (const link of raw) {
+      const resolved = await mapLimit(raw, 4, async (link) => {
         try {
-          const out = await resolveEpisodeLink(link, 1);
-          if (out) resolved.push(out);
+          return await resolveEpisodeLink(link, 1);
         } catch (err) {
           console.warn("[CB01] link resolve failed:", err.message);
+          return "";
         }
-      }
-      links = resolved;
+      });
+      links = resolved.filter(Boolean);
     }
     const filtered = links.filter((l) => /uprot|stayonline|maxstream|mixdrop|m1xdrop/i.test(l));
     const chosen = filtered.length > 2 ? filtered.slice(0, 2) : filtered;
-    for (const link of chosen) {
-      results.push(...await resolveFinalLink(link, wantedEpisode));
-    }
+    const resolvedStreams = await mapLimit(chosen, 3, (link) => resolveFinalLink(link, wantedEpisode));
+    for (const streams of resolvedStreams) if (streams == null ? void 0 : streams.length) results.push(...streams);
     return finalizeStreams(results, { provider: "CB01", audio: "ITA", episodeTitle });
   } catch (err) {
     console.warn("[CB01]", (err == null ? void 0 : err.message) || err);

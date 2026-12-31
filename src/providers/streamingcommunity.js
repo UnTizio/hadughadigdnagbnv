@@ -60,27 +60,53 @@ function siteHeaders(session, extra = {}) {
   };
 }
 
-async function openSite() {
-  for (const root of siteCandidates()) {
-    const jar = new CookieJar();
-    const main = root + LANG;
-    try {
-      const archive = await get(main + '/archive', { jar, timeout: 12000, headers: { 'User-Agent': UA } });
-      const page = archive.ok ? parseInertia(archive.text) : null;
-      if (!page || !page.version) continue;
-      const csrf = await get(root + 'sanctum/csrf-cookie', {
-        jar,
-        timeout: 10000,
-        headers: { 'User-Agent': UA, Referer: main + '/', 'X-Requested-With': 'XMLHttpRequest' },
-      });
-      if (!csrf.ok && !jar.cookies.size) continue;
-      const xsrf = jar.cookies.get('XSRF-TOKEN') ? decodeURIComponent(jar.cookies.get('XSRF-TOKEN')) : '';
-      return { root, main, jar, version: page.version, xsrf };
-    } catch (err) {
-      console.warn('[StreamingCommunity] site unavailable:', root, err.message);
-    }
+async function openSiteAt(root) {
+  const jar = new CookieJar();
+  const main = root + LANG;
+  try {
+    const archive = await get(main + '/archive', { jar, timeout: 12000, headers: { 'User-Agent': UA } });
+    const page = archive.ok ? parseInertia(archive.text) : null;
+    if (!page || !page.version) return null;
+    const originMatch = String(archive.url || main).match(/^https?:\/\/[^/]+/i);
+    const finalRoot = originMatch ? `${originMatch[0]}/` : root;
+    const finalMain = finalRoot + LANG;
+    const csrf = await get(finalRoot + 'sanctum/csrf-cookie', {
+      jar,
+      timeout: 10000,
+      headers: { 'User-Agent': UA, Referer: finalMain + '/', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    if (!csrf.ok && !jar.cookies.size) return null;
+    const xsrf = jar.cookies.get('XSRF-TOKEN') ? decodeURIComponent(jar.cookies.get('XSRF-TOKEN')) : '';
+    return { root: finalRoot, main: finalMain, jar, version: page.version, xsrf };
+  } catch (err) {
+    console.warn('[StreamingCommunity] site unavailable:', root, err.message);
+    return null;
   }
-  return null;
+}
+
+function openSite() {
+  return new Promise((resolve) => {
+    const candidates = siteCandidates();
+    let pending = candidates.length;
+    let settled = false;
+    if (!pending) {
+      resolve(null);
+      return;
+    }
+    const run = async (root) => {
+      try {
+        const session = await openSiteAt(root);
+        if (session && !settled) {
+          settled = true;
+          resolve(session);
+        }
+      } finally {
+        pending--;
+        if (!settled && pending === 0) resolve(null);
+      }
+    };
+    for (const root of candidates) run(root);
+  });
 }
 
 async function searchSite(session, query) {
@@ -144,11 +170,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       const wantedSeason = media.season || 1;
       const wantedEpisode = media.episode || 1;
       const props = await titlePage(session, title, wantedSeason);
-      let loaded = props.loadedSeason;
-      if (!loaded || toInt(loaded.number, -1) !== wantedSeason) {
-        const bySeason = await titlePage(session, title, wantedSeason);
-        loaded = bySeason.loadedSeason;
-      }
+      const loaded = props.loadedSeason;
       target = (loaded?.episodes || []).find((ep) => toInt(ep.number, -1) === wantedEpisode);
       if (!target) {
         console.warn(`[StreamingCommunity] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);

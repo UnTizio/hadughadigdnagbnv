@@ -70,11 +70,12 @@ test('makeStream and cleanStreams normalize and dedupe', () => {
 });
 
 test('title queries split punctuation and match localized titles', () => {
-  const media = { title: "Vivy ~Fluorite Eye's Song~", originalTitle: "Vivy ~Fluorite Eye's Song~", titles: [] };
-  const queries = buildSearchQueries(media);
-  assert.ok(queries.includes('Vivy'));
-  assert.ok(queries.includes("Fluorite Eye's Song"));
-  assert.ok(titleScore("Vivy ~Fluorite Eye's Song~", 'Vivy: Fluorite Eye’s Song') > 0.95);
+  for (const title of ["Vivy ~Fluorite Eye's Song~", "Vivy -Fluorite Eye's Song-", "Vivy: Fluorite Eye's Song"]) {
+    const queries = buildSearchQueries({ title, originalTitle: title, titles: [] });
+    assert.ok(queries.includes('Vivy'), `missing Vivy query for ${title}`);
+    assert.ok(queries.includes("Fluorite Eye's Song"), `missing subtitle query for ${title}`);
+  }
+  assert.ok(titleScore("Vivy -Fluorite Eye's Song-", 'Vivy: Fluorite Eye’s Song') > 0.95);
 });
 
 test('rankMatches prefers the requested season over another entry', () => {
@@ -168,7 +169,7 @@ test('manifest lists every source provider with a built bundle', async () => {
   const ids = manifest.scrapers.map((s) => s.id).sort();
   assert.deepEqual(ids, [
     'altadefinizione', 'animemars', 'animesaturn', 'animeunion', 'animeunity', 'animeworld', 'arte',
-    'cb01', 'guardaplay', 'guardaserie', 'onlineserietv', 'streamingcommunity',
+    'cb01', 'guardaplay', 'guardaserie', 'onlineserietv', 'streamingcommunity', 'vixsrc',
   ]);
   for (const entry of manifest.scrapers) {
     assert.match(entry.filename, /^providers\/[a-z0-9]+\.js$/);

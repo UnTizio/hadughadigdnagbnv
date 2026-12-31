@@ -3,7 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, unpackJs } from '../core/util.js';
+import { toInt, uniq, unpackJs, mapLimit } from '../core/util.js';
 
 const SITE = 'https://onlineserietv.lol';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -372,26 +372,28 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       links = target.links;
       episodeTitle = `S${wantedSeason}E${wantedEpisode}`;
     }
-    for (const link of links) {
-      if (!/uprot/i.test(link) || /msd|fxf/i.test(link)) continue;
+    const candidates = links.filter((link) => /uprot/i.test(link) && !/msd|fxf/i.test(link));
+    const resolved = await mapLimit(candidates, 3, async (link) => {
       try {
         const m3u8 = await resolveUprotLink(link);
         if (!m3u8) {
           console.warn('[OnlineSerieTV] resolve failed:', link);
-          continue;
+          return null;
         }
-        results.push(makeStream({
+        return makeStream({
           url: m3u8,
           name: 'OnlineSerieTV',
           title: 'MaxStream',
           quality: 'Auto',
           type: 'hls',
           headers: headers({ Referer: 'https://maxstream.video/' }),
-        }));
+        });
       } catch (err) {
         console.warn('[OnlineSerieTV] resolve error:', err.message);
+        return null;
       }
-    }
+    });
+    results.push(...resolved.filter(Boolean));
     return finalizeStreams(results, { provider: 'OnlineSerieTV', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[OnlineSerieTV]', err?.message || err);

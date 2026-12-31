@@ -32,16 +32,8 @@ function parseCards(html) {
 }
 
 async function searchSite(query) {
-  for (const param of ['q', 'search', 'query']) {
-    try {
-      const html = await getText(withQuery(SITE + '/anime', { [param]: query.trim() }), { headers: headers() });
-      const cards = parseCards(html);
-      if (cards.length) return cards;
-    } catch (err) {
-      console.warn('[AnimeUnion] search failed:', query, err.message);
-    }
-  }
-  return [];
+  const html = await getText(withQuery(SITE + '/anime', { q: query.trim() }), { headers: headers() });
+  return parseCards(html);
 }
 
 async function findAnimeCandidates(media) {
@@ -58,7 +50,7 @@ function parseEpisodes(html, slug) {
   const episodes = [];
   const seen = new Set();
   $(`a[href^="/anime/${slug}/"]`).each((_, el) => {
-    if ($(el).hasClass('group') || $(el).find('img').length) return;
+    if (/\bgroup\b/.test($(el).attr('class') || '') || $(el).find('img').length) return;
     const href = ($(el).attr('href') || '').split('?')[0];
     if (seen.has(href)) return;
     const numText = cleanText($(el).find('span.text-primary').first().text());

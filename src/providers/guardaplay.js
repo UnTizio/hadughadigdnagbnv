@@ -1,9 +1,9 @@
 import { get, getText, postForm, withQuery, absoluteUrl } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { findTitleCandidates, normalizeTitle } from '../core/match.js';
+import { findTitleCandidates, normalizeTitle, rankMatches } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, unpackJs, decodeJsEscapes, decodeBase64 } from '../core/util.js';
+import { toInt, uniq, unpackJs, decodeJsEscapes, decodeBase64, mapLimit } from '../core/util.js';
 import { extractVixSrc } from '../core/extractors/vixsrc.js';
 
 const SITE = 'https://guardaplay.beauty';
@@ -53,10 +53,20 @@ function decodePublicConfig(html) {
   }
 }
 
+let publicConfigPromise = null;
+
+async function publicConfig() {
+  if (!publicConfigPromise) {
+    publicConfigPromise = getText(SITE + '/', { headers: headers() })
+      .then((home) => decodePublicConfig(home))
+      .catch(() => null);
+  }
+  return publicConfigPromise;
+}
+
 async function searchSuggest(query) {
   try {
-    const home = await getText(SITE + '/', { headers: headers() });
-    const config = decodePublicConfig(home);
+    const config = await publicConfig();
     if (!config?.url || !config?.nonce) return [];
     const res = await postForm(config.url, {
       action: 'action_tr_search_suggest',
@@ -83,9 +93,7 @@ async function searchSuggest(query) {
   }
 }
 
-async function scanCachedLists(query) {
-  const needle = normalizeTitle(query);
-  if (!needle) return [];
+async function scanCachedLists() {
   const pages = [SITE + '/', SITE + '/movies/', SITE + '/series/'];
   const results = await Promise.allSettled(pages.map((url) => getText(url, { headers: headers(), timeout: 12000 })));
   const out = [];
@@ -93,8 +101,6 @@ async function scanCachedLists(query) {
   for (const res of results) {
     if (res.status !== 'fulfilled') continue;
     for (const item of parseList(res.value)) {
-      const norm = normalizeTitle(item.title);
-      if (!norm.includes(needle) && !needle.includes(norm)) continue;
       if (seen.has(item.url)) continue;
       seen.add(item.url);
       out.push(item);
@@ -112,19 +118,16 @@ async function searchSite(query) {
     console.warn('[GuardaPlay] search failed:', query, err.message);
   }
   if (!items.length) items = await searchSuggest(query);
-  if (!items.length) items = await scanCachedLists(query);
   return items;
 }
 
 async function findTitle(media) {
-  const { candidates } = await findTitleCandidates(media, searchSite, (item) => ({
-    titles: [item.title],
-    year: item.year,
-    url: item.url,
-  }), {
-    filter: (item) => (media.type === 'tv' ? item.isSeries : !item.isSeries),
-  });
-  return candidates[0]?.item || null;
+  const filter = (item) => (media.type === 'tv' ? item.isSeries : !item.isSeries);
+  const info = (item) => ({ titles: [item.title], year: item.year, url: item.url });
+  const { candidates } = await findTitleCandidates(media, searchSite, info, { filter, batchSize: 2 });
+  if (candidates.length) return candidates[0].item;
+  const scanned = (await scanCachedLists()).filter(filter);
+  return rankMatches(media, scanned, info)[0]?.item || null;
 }
 
 function parseEpisodeLis(lis, seasonHint) {
@@ -381,13 +384,15 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     }
     const html = await getText(pageUrl, { headers: headers({ Referer: match.url }) });
     const embeds = extractEmbeds(html, pageUrl).slice(0, 6);
-    for (const embed of embeds) {
+    const resolved = await mapLimit(embeds, 3, async (embed) => {
       try {
-        results.push(...await resolveEmbed(embed, pageUrl));
+        return await resolveEmbed(embed, pageUrl);
       } catch (err) {
         console.warn('[GuardaPlay] embed failed:', embed.url, err.message);
+        return [];
       }
-    }
+    });
+    for (const streams of resolved) if (streams?.length) results.push(...streams);
     return finalizeStreams(results, { provider: 'GuardaPlay', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[GuardaPlay]', err?.message || err);

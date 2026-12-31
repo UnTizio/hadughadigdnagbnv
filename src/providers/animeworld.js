@@ -3,7 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, unpackJs, decodeJsEscapes } from '../core/util.js';
+import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
 
 const SITE = 'https://www.animeworld.ac';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0';
@@ -59,21 +59,8 @@ function parseCards(html) {
 }
 
 async function searchSite(query) {
-  const out = [];
-  const seen = new Set();
-  for (let page = 1; page <= 2; page++) {
-    const params = { sort: 0, keyword: query.trim() };
-    if (page > 1) params.page = page;
-    const html = await request(withQuery(SITE + '/filter', params));
-    const cards = parseCards(html);
-    for (const card of cards) {
-      if (seen.has(card.url)) continue;
-      seen.add(card.url);
-      out.push(card);
-    }
-    if (cards.length < 20) break;
-  }
-  return out;
+  const html = await request(withQuery(SITE + '/filter', { sort: 0, keyword: query.trim() }));
+  return parseCards(html);
 }
 
 async function findAnimeCandidates(media) {
@@ -154,16 +141,18 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         const ids = byNumber.get(target.number) || [];
         const episodeTitle = target.name || (media.type === 'movie' ? anime.title : `Episodio ${target.number}`);
         const context = { audio: anime.dub ? 'DUB' : 'SUB', episodeTitle };
-        for (const id of ids) {
+        const resolved = await mapLimit(ids, 3, async (id) => {
           try {
             const info = await getJson(withQuery(SITE + '/api/episode/info', { id }), {
               headers: baseHeaders({ Referer: anime.url, 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }),
             });
-            results.push(...await resolveGrabber(info?.grabber, anime.url, context));
+            return await resolveGrabber(info?.grabber, anime.url, context);
           } catch (err) {
             console.warn(`[AnimeWorld] episode info ${id} failed: ${err.message}`);
+            return [];
           }
-        }
+        });
+        for (const streams of resolved) if (streams?.length) results.push(...streams);
         if (results.length) break;
       } catch (err) {
         console.warn('[AnimeWorld] candidate failed:', anime.title, err.message);

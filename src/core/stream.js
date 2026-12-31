@@ -124,21 +124,23 @@ export async function resolveStreamQuality(stream, options = {}) {
 export async function finalizeStreams(streams, context = {}) {
   const list = cleanStreams(streams);
   const cache = new Map();
+  const qualities = await Promise.all(list.map(async (stream) => {
+    if (stream.quality && stream.quality !== 'Auto') return stream.quality;
+    let pending = cache.get(stream.url);
+    if (!pending) {
+      pending = resolveStreamQuality(stream, context);
+      cache.set(stream.url, pending);
+    }
+    return (await pending) || stream.quality || 'Auto';
+  }));
   const out = [];
-  for (const stream of list) {
+  for (let i = 0; i < list.length; i++) {
+    const stream = list[i];
     const meta = stream._meta || {};
     const provider = meta.provider || context.provider || '';
     const audio = meta.audio || context.audio || '';
     const episodeTitle = meta.episodeTitle || context.episodeTitle || '';
-    if (!stream.quality || stream.quality === 'Auto') {
-      let pending = cache.get(stream.url);
-      if (!pending) {
-        pending = resolveStreamQuality(stream, context);
-        cache.set(stream.url, pending);
-      }
-      const quality = await pending;
-      if (quality) stream.quality = quality;
-    }
+    if (qualities[i]) stream.quality = qualities[i];
     if (provider) stream.name = formatStreamName(provider, audio, stream.quality);
     if (episodeTitle && !String(stream.title || '').includes(episodeTitle)) {
       stream.title = [episodeTitle, stream.title].filter(Boolean).join(' · ');

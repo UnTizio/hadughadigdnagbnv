@@ -2,7 +2,7 @@ import { getJson } from '../core/http.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { buildSearchQueries, rankMatches } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq } from '../core/util.js';
+import { toInt, uniq, mapLimit } from '../core/util.js';
 
 const API = 'https://api.arte.tv/api';
 const COLLECTION_ZONE = 'adcc5a2e-85f2-4dfb-9fc6-72755ff56267';
@@ -119,21 +119,31 @@ async function findItem(media, mediaType, lang) {
   return best ? best.item : null;
 }
 
-async function fetchCollection(collectionId, lang) {
+async function fetchCollectionPage(collectionId, lang, page) {
   const country = COUNTRIES[lang] || 'IT';
+  const url = `${API}/emac/v4/${lang}/web/zones/${COLLECTION_ZONE}/content?abv=A&authorizedCountry=${country}&collectionId=${encodeURIComponent(collectionId)}&page=${page}&pageId=collection&type=collection&zoneIndexInPage=1`;
+  return getJson(url, { timeout: 15000 });
+}
+
+async function fetchCollection(collectionId, lang) {
   const items = [];
-  let page = 1;
-  let pages = 1;
-  do {
-    const url = `${API}/emac/v4/${lang}/web/zones/${COLLECTION_ZONE}/content?abv=A&authorizedCountry=${country}&collectionId=${encodeURIComponent(collectionId)}&page=${page}&pageId=collection&type=collection&zoneIndexInPage=1`;
-    const data = await getJson(url, { timeout: 15000 });
+  const addPage = (data) => {
     for (const item of Array.isArray(data?.data) ? data.data : []) {
       if (item && item.type !== 'trailer') items.push(item);
     }
-    const total = toInt(data?.pagination?.pages ?? data?.pagination?.totalPages, 1);
-    pages = Math.min(Math.max(total, 1), 20);
-    page++;
-  } while (page <= pages);
+  };
+  const first = await fetchCollectionPage(collectionId, lang, 1);
+  addPage(first);
+  const total = toInt(first?.pagination?.pages ?? first?.pagination?.totalPages, 1);
+  const pages = Math.min(Math.max(total, 1), 20);
+  if (pages > 1) {
+    const rest = await mapLimit(
+      Array.from({ length: pages - 1 }, (_, index) => index + 2),
+      4,
+      (page) => fetchCollectionPage(collectionId, lang, page).catch(() => null)
+    );
+    for (const data of rest) if (data) addPage(data);
+  }
   return items;
 }
 

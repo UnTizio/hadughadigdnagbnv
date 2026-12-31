@@ -3,9 +3,14 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, seasonFromTitle } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, unpackJs, decodeJsEscapes } from '../core/util.js';
+import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
 
-const SITE_CANDIDATES = ['https://cb01official.uno', 'https://cb01uno.today'];
+const SITE_CANDIDATES = [
+  'https://cb01official.uno',
+  'https://cb01one.com',
+  'https://cb01one.org',
+  'https://cb01uno.today',
+];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0';
 
 function headers(extra = {}) {
@@ -14,20 +19,39 @@ function headers(extra = {}) {
 
 let rootPromise = null;
 
-async function openRoot() {
+async function probeRoot(root) {
+  try {
+    const res = await get(root + '/', { headers: headers() });
+    const html = res.text || '';
+    if (!res.ok || /Sito Illegale/i.test(html)) return '';
+    if (!/sequex-(?:one-columns|main-container)/i.test(html)) return '';
+    const origin = String(res.url || root).match(/^https?:\/\/[^/]+/i);
+    return origin ? origin[0] : root;
+  } catch (err) {
+    console.warn('[CB01] site unavailable:', root, err.message);
+    return '';
+  }
+}
+
+function openRoot() {
   if (!rootPromise) {
-    rootPromise = (async () => {
-      for (const root of SITE_CANDIDATES) {
+    rootPromise = new Promise((resolve) => {
+      let pending = SITE_CANDIDATES.length;
+      let settled = false;
+      const run = async (root) => {
         try {
-          const res = await get(root + '/', { headers: headers() });
-          const html = res.text || '';
-          if (res.ok && !/Sito Illegale/i.test(html) && /sequex|cb01/i.test(html)) return root;
-        } catch (err) {
-          console.warn('[CB01] site unavailable:', root, err.message);
+          const origin = await probeRoot(root);
+          if (origin && !settled) {
+            settled = true;
+            resolve(origin);
+          }
+        } finally {
+          pending--;
+          if (!settled && pending === 0) resolve('');
         }
-      }
-      return '';
-    })();
+      };
+      for (const root of SITE_CANDIDATES) run(root);
+    });
   }
   return rootPromise;
 }
@@ -58,6 +82,15 @@ function parsePosts(html) {
       // skip malformed card
     }
   });
+  if (!posts.length) {
+    $('article, .post, .movie').each((_, el) => {
+      const anchor = $(el).find('h2 a, h3 a, a[href]').first();
+      const href = anchor.attr('href') || '';
+      const title = cleanText(anchor.text() || $(el).find('img').attr('alt') || '');
+      if (!href || !title || posts.some((post) => post.permalink === href)) return;
+      posts.push({ title, permalink: href });
+    });
+  }
   return posts;
 }
 
@@ -298,35 +331,32 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         const resolved = await resolveEpisodeLink(uprot, wantedEpisode);
         links = resolved ? [resolved] : links;
       } else {
-        const resolved = [];
-        for (const link of links) {
+        const resolved = await mapLimit(links, 4, async (link) => {
           try {
-            const out = await resolveEpisodeLink(link, wantedEpisode);
-            if (out) resolved.push(out);
+            return await resolveEpisodeLink(link, wantedEpisode);
           } catch (err) {
             console.warn('[CB01] link resolve failed:', err.message);
+            return '';
           }
-        }
-        links = resolved;
+        });
+        links = resolved.filter(Boolean);
       }
     } else {
       const raw = parseMovieLinks(html);
-      const resolved = [];
-      for (const link of raw) {
+      const resolved = await mapLimit(raw, 4, async (link) => {
         try {
-          const out = await resolveEpisodeLink(link, 1);
-          if (out) resolved.push(out);
+          return await resolveEpisodeLink(link, 1);
         } catch (err) {
           console.warn('[CB01] link resolve failed:', err.message);
+          return '';
         }
-      }
-      links = resolved;
+      });
+      links = resolved.filter(Boolean);
     }
     const filtered = links.filter((l) => /uprot|stayonline|maxstream|mixdrop|m1xdrop/i.test(l));
     const chosen = filtered.length > 2 ? filtered.slice(0, 2) : filtered;
-    for (const link of chosen) {
-      results.push(...await resolveFinalLink(link, wantedEpisode));
-    }
+    const resolvedStreams = await mapLimit(chosen, 3, (link) => resolveFinalLink(link, wantedEpisode));
+    for (const streams of resolvedStreams) if (streams?.length) results.push(...streams);
     return finalizeStreams(results, { provider: 'CB01', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[CB01]', err?.message || err);

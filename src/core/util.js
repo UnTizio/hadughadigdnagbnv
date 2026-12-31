@@ -1,3 +1,22 @@
+export async function mapLimit(items, limit, fn) {
+  const list = Array.from(items || []);
+  const results = new Array(list.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit || 1), list.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= list.length) return;
+      try {
+        results[index] = await fn(list[index], index);
+      } catch (_) {
+        results[index] = undefined;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export function uniq(values) {
   return [...new Set(values.filter((value) => value !== undefined && value !== null && value !== ''))];
 }

@@ -3,7 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, unpackJs, decodeJsEscapes } from '../core/util.js';
+import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
 
 const SITES = {
   v1: 'https://altadefinizione.autos',
@@ -215,9 +215,8 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       mirrors = ep.mirrors;
       episodeTitle = `S${wantedSeason}E${wantedEpisode}`;
     }
-    for (const mirror of mirrors) {
-      results.push(...await resolveMirror(mirror));
-    }
+    const resolved = await mapLimit(mirrors, 3, (mirror) => resolveMirror(mirror));
+    for (const streams of resolved) if (streams?.length) results.push(...streams);
     return finalizeStreams(results, { provider: 'AltaDefinizione', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[AltaDefinizione]', err?.message || err);

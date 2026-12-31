@@ -23,7 +23,7 @@ export function normalizeTitle(value) {
   return stripDiacritics(value)
     .toLowerCase()
     .replace(/&/g, ' e ')
-    .replace(/[’'`´]/g, '')
+    .replace(/[\u2018\u2019\u02BC\u0060\u00B4']/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -51,8 +51,8 @@ export function seasonFromTitle(value) {
 function cleanQuery(value) {
   return String(value || '')
     .normalize('NFC')
-    .replace(/[’'`´]/g, '')
-    .replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_]+/g, ' ')
+    .replace(/[\u2018\u2019\u02BC\u0060\u00B4']/g, '')
+    .replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -60,6 +60,9 @@ function cleanQuery(value) {
 function splitTitleParts(value) {
   const text = String(value || '')
     .replace(/[~–—−|/\\:;()\[\]{}]+/g, '|')
+    .replace(/\s+-+/g, '|')
+    .replace(/-+\s+/g, '|')
+    .replace(/^-+|-+$/g, '')
     .replace(/\s+-\s+/g, '|');
   return uniq(
     text.split('|')
@@ -281,20 +284,28 @@ export function buildSearchQueries(media, options = {}) {
 export async function findTitleCandidates(media, searchFn, info, options = {}) {
   const queries = options.queries || buildSearchQueries(media, options);
   const seen = new Map();
+  const batchSize = Math.max(1, options.batchSize || 3);
+  const maxQueries = Math.min(queries.length, options.maxQueries || queries.length);
   let ranked = [];
   let tried = 0;
-  for (const query of queries) {
-    tried++;
-    try {
-      const items = (await searchFn(query)) || [];
+  for (let start = 0; start < maxQueries; start += batchSize) {
+    const batch = queries.slice(start, Math.min(start + batchSize, maxQueries));
+    const batches = await Promise.all(batch.map(async (query) => {
+      try {
+        return (await searchFn(query)) || [];
+      } catch (err) {
+        if (options.onError) options.onError(query, err);
+        return [];
+      }
+    }));
+    tried += batch.length;
+    for (const items of batches) {
       for (const item of items) {
         if (options.filter && !options.filter(item)) continue;
         const meta = info(item) || {};
         const key = meta.key ?? meta.url ?? meta.id ?? JSON.stringify(item);
         if (!seen.has(key)) seen.set(key, item);
       }
-    } catch (err) {
-      if (options.onError) options.onError(query, err);
     }
     ranked = rankMatches(media, [...seen.values()], info, options);
     if (
@@ -304,7 +315,6 @@ export async function findTitleCandidates(media, searchFn, info, options = {}) {
     ) {
       break;
     }
-    if (options.maxQueries && tried >= options.maxQueries) break;
   }
   return { candidates: ranked, queriesTried: tried };
 }

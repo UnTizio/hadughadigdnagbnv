@@ -2,7 +2,7 @@ import { getJson, getText, withQuery, absoluteUrl } from '../core/http.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, decodeBase64 } from '../core/util.js';
+import { toInt, uniq, decodeBase64, mapLimit } from '../core/util.js';
 
 const SITE = 'https://www.animemars.org';
 const PLAYER = 'https://play.marscdn.org';
@@ -107,12 +107,11 @@ async function resolveEpisode(watchUrl, slug, number, audio, episodeTitle) {
     data?.videoUrl,
     ...(Array.isArray(data?.servers) ? data.servers.map((server) => server?.link) : []),
   ].filter(Boolean));
-  const streams = [];
-  for (const link of links) {
+  const streams = await mapLimit(links, 3, async (link) => {
     try {
       const resolved = await resolveVideo(link, watchUrl);
-      if (!resolved) continue;
-      const stream = makeStream({
+      if (!resolved) return null;
+      return makeStream({
         url: resolved.url,
         name: 'AnimeMars',
         title: 'AnimeMars',
@@ -123,12 +122,12 @@ async function resolveEpisode(watchUrl, slug, number, audio, episodeTitle) {
         episodeTitle,
         headers: resolved.headers,
       });
-      if (stream) streams.push(stream);
     } catch (err) {
       console.warn('[AnimeMars] server failed:', link, err.message);
+      return null;
     }
-  }
-  return streams;
+  });
+  return streams.filter(Boolean);
 }
 
 export async function getStreams(tmdbId, mediaType, season, episode) {

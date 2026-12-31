@@ -130,6 +130,7 @@ export async function request(url, options = {}) {
   let currentHeaders = { ...headers };
   if (referer) setHeader(currentHeaders, 'Referer', referer);
   const shouldFollow = followRedirects !== undefined ? followRedirects : redirect !== 'manual';
+  const nativeFollow = shouldFollow && !jar && options.manualRedirects !== true;
 
   for (let hop = 0; ; hop++) {
     const requestHeaders = { ...currentHeaders };
@@ -148,7 +149,7 @@ export async function request(url, options = {}) {
           method: currentMethod,
           headers: requestHeaders,
           body: currentMethod === 'GET' || currentMethod === 'HEAD' ? undefined : currentBody,
-          redirect: 'manual',
+          redirect: nativeFollow ? 'follow' : 'manual',
         }),
         timeout,
         currentUrl
@@ -168,7 +169,7 @@ export async function request(url, options = {}) {
     const location = headerValue(res.headers, 'location');
     if (shouldFollow && [301, 302, 303, 307, 308].includes(res.status) && location) {
       if (hop >= maxRedirects) throw new HttpError(`Too many redirects: ${url}`, res.status, currentUrl);
-      currentUrl = new URL(location, currentUrl).href;
+      currentUrl = new URL(location, res.url || currentUrl).href;
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
         currentMethod = 'GET';
         currentBody = undefined;
@@ -181,7 +182,7 @@ export async function request(url, options = {}) {
     const result = {
       ok: res.status >= 200 && res.status < 300,
       status: res.status,
-      url: currentUrl,
+      url: res.url || currentUrl,
       headers: copyHeaders(res.headers),
       text,
       data: parseBody(text),
