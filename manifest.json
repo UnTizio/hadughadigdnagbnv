@@ -17,6 +17,18 @@
       "hasSettings": true
     },
     {
+      "id": "animemars",
+      "name": "AnimeMars",
+      "description": "Anime sub e dub da AnimeMars",
+      "version": "1.0.0",
+      "author": "Local conversion",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/animemars.js",
+      "enabled": true,
+      "formats": ["m3u8", "mp4"],
+      "contentLanguage": ["it"]
+    },
+    {
       "id": "animesaturn",
       "name": "AnimeSaturn",
       "description": "Anime da AnimeSaturn",

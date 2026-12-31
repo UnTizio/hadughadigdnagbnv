@@ -1,8 +1,8 @@
 import { get, getText, postForm, withQuery, absoluteUrl } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates, seasonFromTitle } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq, unpackJs, decodeJsEscapes } from '../core/util.js';
 
 const SITE_CANDIDATES = ['https://cb01official.uno', 'https://cb01uno.today'];
@@ -61,31 +61,25 @@ function parsePosts(html) {
   return posts;
 }
 
-async function findTitle(root, media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
+async function findCandidates(root, media) {
   const isTv = media.type === 'tv';
-  for (const query of queries) {
+  const searchFn = async (query) => {
     const base = isTv ? `${root}/serietv/` : `${root}/`;
-    try {
-      const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + '/' }) });
-      for (const post of parsePosts(html)) {
-        const key = post.permalink;
-        if (seen.has(key)) continue;
-        const year = isTv ? 0 : toInt((String(post.title).match(/\((\d{4})\)/) || [])[1], 0);
-        seen.set(key, {
-          title: fixTitle(post.title, !isTv),
-          rawTitle: post.title,
-          url: absoluteUrl(root + '/', post.permalink),
-          year,
-        });
-      }
-    } catch (err) {
-      console.warn('[CB01] search failed:', err.message);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title, item.rawTitle], year: item.year }));
-  return best?.item || null;
+    const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + '/' }) });
+    return parsePosts(html).map((post) => ({
+      title: fixTitle(post.title, !isTv),
+      rawTitle: post.title,
+      url: absoluteUrl(root + '/', post.permalink),
+      year: isTv ? 0 : toInt((String(post.title).match(/\((\d{4})\)/) || [])[1], 0),
+    }));
+  };
+  const { candidates } = await findTitleCandidates(media, searchFn, (item) => ({
+    titles: [item.title, item.rawTitle],
+    year: item.year,
+    season: seasonFromTitle(item.rawTitle),
+    url: item.url,
+  }), { onError: (query, err) => console.warn('[CB01] search failed:', query, err.message) });
+  return candidates;
 }
 
 function parseMovieLinks(html) {
@@ -228,7 +222,7 @@ async function resolveFinalLink(url, episode) {
       if (m3u8) {
         streams.push(makeStream({
           url: m3u8,
-          name: streamLabel('CB01', 'ITA'),
+          name: 'CB01',
           title: 'MaxStream',
           quality: 'Auto',
           type: 'hls',
@@ -240,7 +234,7 @@ async function resolveFinalLink(url, episode) {
       if (videoUrl) {
         streams.push(makeStream({
           url: videoUrl,
-          name: streamLabel('CB01', 'ITA'),
+          name: 'CB01',
           title: 'MixDrop',
           quality: 'Auto',
           type: /\.m3u8/i.test(videoUrl) ? 'hls' : 'mp4',
@@ -263,23 +257,42 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       console.warn('[CB01] no reachable site domain');
       return results;
     }
-    const match = await findTitle(root, media);
-    if (!match) {
+    const candidates = await findCandidates(root, media);
+    if (!candidates.length) {
       console.warn(`[CB01] no match for "${media.title}"`);
       return results;
     }
-    const html = await getText(match.url, { headers: headers({ Referer: root + '/' }) });
-    let links = [];
-    if (media.type === 'tv') {
-      const episodes = parseEpisodes(html);
-      const wantedSeason = media.season || 1;
-      const wantedEpisode = media.episode || 1;
-      const target = episodes.find((ep) => ep.season === wantedSeason && ep.episode === wantedEpisode);
-      if (!target) {
-        console.warn(`[CB01] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
-        return results;
+    const wantedSeason = media.season || 1;
+    const wantedEpisode = media.episode || 1;
+    let html = '';
+    let target = null;
+    for (const candidate of candidates.slice(0, 3)) {
+      const item = candidate.item;
+      try {
+        const pageHtml = await getText(item.url, { headers: headers({ Referer: root + '/' }) });
+        if (media.type === 'tv') {
+          const episodes = parseEpisodes(pageHtml);
+          const found = episodes.find((ep) => ep.season === wantedSeason && ep.episode === wantedEpisode);
+          if (!found) continue;
+          html = pageHtml;
+          target = found;
+          break;
+        }
+        html = pageHtml;
+        break;
+      } catch (err) {
+        console.warn('[CB01] candidate failed:', item.title, err.message);
       }
+    }
+    if (!html) {
+      console.warn(`[CB01] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
+      return results;
+    }
+    let links = [];
+    let episodeTitle = media.title;
+    if (media.type === 'tv') {
       links = target.links;
+      episodeTitle = target.name || `S${wantedSeason}E${wantedEpisode}`;
       const uprot = links.find((l) => /uprot/i.test(l));
       if (uprot && links.length === 1) {
         const resolved = await resolveEpisodeLink(uprot, wantedEpisode);
@@ -312,10 +325,11 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     const filtered = links.filter((l) => /uprot|stayonline|maxstream|mixdrop|m1xdrop/i.test(l));
     const chosen = filtered.length > 2 ? filtered.slice(0, 2) : filtered;
     for (const link of chosen) {
-      results.push(...await resolveFinalLink(link, media.episode || 1));
+      results.push(...await resolveFinalLink(link, wantedEpisode));
     }
+    return finalizeStreams(results, { provider: 'CB01', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[CB01]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'CB01', audio: 'ITA' });
 }

@@ -1,8 +1,8 @@
 import { get, getText, postForm, withQuery, absoluteUrl } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch, normalizeTitle } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates, normalizeTitle } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq, unpackJs, decodeJsEscapes, decodeBase64 } from '../core/util.js';
 import { extractVixSrc } from '../core/extractors/vixsrc.js';
 
@@ -103,26 +103,28 @@ async function scanCachedLists(query) {
   return out;
 }
 
-async function findTitle(media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 3);
-  const seen = new Map();
-  for (const query of queries) {
-    let items = [];
-    try {
-      const res = await get(withQuery(SITE + '/', { s: query.trim() }), { headers: headers(), timeout: 15000 });
-      if (res.ok) items = parseList(res.text);
-    } catch (err) {
-      console.warn('[GuardaPlay] search failed:', err.message);
-    }
-    if (!items.length) items = await searchSuggest(query);
-    if (!items.length) items = await scanCachedLists(query);
-    for (const item of items) {
-      if (!seen.has(item.url)) seen.set(item.url, item);
-    }
+async function searchSite(query) {
+  let items = [];
+  try {
+    const res = await get(withQuery(SITE + '/', { s: query.trim() }), { headers: headers(), timeout: 15000 });
+    if (res.ok) items = parseList(res.text);
+  } catch (err) {
+    console.warn('[GuardaPlay] search failed:', query, err.message);
   }
-  const candidates = [...seen.values()].filter((item) => (media.type === 'tv' ? item.isSeries : !item.isSeries));
-  const best = pickBestMatch(media, candidates, (item) => ({ titles: [item.title], year: item.year }));
-  return best?.item || null;
+  if (!items.length) items = await searchSuggest(query);
+  if (!items.length) items = await scanCachedLists(query);
+  return items;
+}
+
+async function findTitle(media) {
+  const { candidates } = await findTitleCandidates(media, searchSite, (item) => ({
+    titles: [item.title],
+    year: item.year,
+    url: item.url,
+  }), {
+    filter: (item) => (media.type === 'tv' ? item.isSeries : !item.isSeries),
+  });
+  return candidates[0]?.item || null;
 }
 
 function parseEpisodeLis(lis, seasonHint) {
@@ -269,7 +271,7 @@ async function extractUqload(url, pageReferer) {
   const headersOut = headers({ Referer: playerReferer, Origin: `https://${host}`, 'User-Agent': UA });
   return ordered.slice(0, 1).map((videoUrl) => makeStream({
     url: videoUrl,
-    name: streamLabel('GuardaPlay', 'ITA'),
+    name: 'GuardaPlay',
     title: 'Uqload',
     quality: 'Auto',
     type: /\.m3u8(\?|$)/i.test(videoUrl) ? 'hls' : 'mp4',
@@ -281,7 +283,7 @@ async function extractGeneric(target, referer) {
   if (/\.(?:mp4|m3u8)(\?|$)/i.test(target)) {
     return [makeStream({
       url: target,
-      name: streamLabel('GuardaPlay', 'ITA'),
+      name: 'GuardaPlay',
       title: 'Server',
       quality: 'Auto',
       headers: headers({ Referer: referer }),
@@ -293,7 +295,7 @@ async function extractGeneric(target, referer) {
     const links = findMediaInText(`${html}\n${unpacked}`);
     return links.slice(0, 2).map((videoUrl) => makeStream({
       url: videoUrl,
-      name: streamLabel('GuardaPlay', 'ITA'),
+      name: 'GuardaPlay',
       title: 'Server',
       quality: 'Auto',
       type: /\.m3u8(\?|$)/i.test(videoUrl) ? 'hls' : 'mp4',
@@ -341,7 +343,7 @@ async function resolveEmbed(embed, pageUrl) {
       const resolved = await extractVixSrc(target);
       return [makeStream({
         url: resolved.url,
-        name: streamLabel('GuardaPlay', 'ITA'),
+        name: 'GuardaPlay',
         title: 'VixSrc',
         quality: 'Auto',
         type: 'hls',
@@ -365,6 +367,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       return results;
     }
     let pageUrl = match.url;
+    let episodeTitle = media.title;
     if (media.type === 'tv') {
       const wantedSeason = media.season || 1;
       const wantedEpisode = media.episode || 1;
@@ -374,6 +377,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         return results;
       }
       pageUrl = ep.url;
+      episodeTitle = `S${wantedSeason}E${wantedEpisode}`;
     }
     const html = await getText(pageUrl, { headers: headers({ Referer: match.url }) });
     const embeds = extractEmbeds(html, pageUrl).slice(0, 6);
@@ -384,8 +388,9 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         console.warn('[GuardaPlay] embed failed:', embed.url, err.message);
       }
     }
+    return finalizeStreams(results, { provider: 'GuardaPlay', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[GuardaPlay]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'GuardaPlay', audio: 'ITA' });
 }

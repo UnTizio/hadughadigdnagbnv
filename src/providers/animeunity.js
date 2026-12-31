@@ -1,8 +1,8 @@
 import { getJson, getText, withQuery } from '../core/http.js';
 import { parseHtml } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq } from '../core/util.js';
 import { extractVixCloud } from '../core/extractors/vixcloud.js';
 
@@ -23,23 +23,14 @@ async function searchSite(query) {
   return Array.isArray(data?.data) ? data.data : [];
 }
 
-async function findAnime(media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    try {
-      for (const anime of await searchSite(query)) {
-        if (anime?.id && anime?.slug && !seen.has(anime.id)) seen.set(anime.id, anime);
-      }
-    } catch (err) {
-      console.warn('[AnimeUnity] search failed:', err.message);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (anime) => ({
-    titles: animeTitles(anime),
-    year: toInt(anime.year, 0),
-  }));
-  return best?.item || null;
+async function findAnimeCandidates(media) {
+  const { candidates } = await findTitleCandidates(
+    media,
+    (query) => searchSite(query).then((items) => items.filter((anime) => anime?.id && anime?.slug)),
+    (anime) => ({ titles: animeTitles(anime), year: toInt(anime.year, 0), id: anime.id }),
+    { onError: (query, err) => console.warn('[AnimeUnity] search failed:', query, err.message) }
+  );
+  return candidates;
 }
 
 async function loadEpisodes(animeId) {
@@ -63,9 +54,9 @@ function episodeNumber(ep) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function languageLabel(language) {
+function audioLabel(language) {
   const value = String(language || '').toLowerCase();
-  if (value === 'ita') return 'ITA';
+  if (value === 'ita') return 'DUB';
   if (value === 'jpn') return 'SUB';
   return '';
 }
@@ -79,8 +70,8 @@ async function pageProps(url) {
   return data?.props || {};
 }
 
-async function resolveVideo(anime, slug, video) {
-  const label = languageLabel(video.language);
+async function resolveVideo(anime, slug, video, episodeTitle) {
+  const label = audioLabel(video.language);
   if (!label || video.is_hidden) return null;
   const pageUrl = `${SITE}/anime/${anime.id}-${slug}/${video.id}`;
   const props = await pageProps(pageUrl);
@@ -89,10 +80,13 @@ async function resolveVideo(anime, slug, video) {
   const resolved = await extractVixCloud(embed, { referer: SITE + '/', headers: headers() });
   return makeStream({
     url: resolved.url,
-    name: streamLabel('AnimeUnity', label),
+    name: 'AnimeUnity',
     title: 'VixCloud',
     quality: 'Auto',
     type: 'hls',
+    provider: 'AnimeUnity',
+    audio: label,
+    episodeTitle,
     headers: { ...resolved.headers, Referer: SITE + '/' },
   });
 }
@@ -101,33 +95,39 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
   const results = [];
   try {
     const media = await resolveMedia(tmdbId, mediaType, season, episode);
-    const anime = await findAnime(media);
-    if (!anime) {
+    const candidates = await findAnimeCandidates(media);
+    if (!candidates.length) {
       console.warn(`[AnimeUnity] no match for "${media.title}"`);
       return results;
     }
-    const episodes = await loadEpisodes(anime.id);
-    const isMovie = media.type === 'movie';
-    const targetNumber = isMovie ? episodeNumber(episodes[0]) : media.absoluteEpisode || media.episode;
-    const target = episodes.find((ep) => episodeNumber(ep) === targetNumber);
-    if (!target) {
-      console.warn(`[AnimeUnity] episode ${targetNumber} not found for "${media.title}"`);
-      return results;
-    }
-    const videos = (target.videos || []).filter((v) => v.id && !v.is_hidden && languageLabel(v.language));
-    const seen = new Set();
-    for (const video of videos) {
-      if (seen.has(video.id)) continue;
-      seen.add(video.id);
+    for (const candidate of candidates.slice(0, 3)) {
+      const anime = candidate.item;
       try {
-        const stream = await resolveVideo(anime, anime.slug, video);
-        if (stream) results.push(stream);
+        const episodes = (await loadEpisodes(anime.id)).map((ep) => ({ ...ep, number: episodeNumber(ep) }));
+        const target = pickEpisodeFor(episodes, media, { candidateSeason: candidate.candidateSeason });
+        if (!target) continue;
+        const episodeTitle = target.name || target.title
+          || (media.type === 'movie' ? (anime.title_it || anime.title) : `Episodio ${target.number}`);
+        const videos = (target.videos || []).filter((v) => v.id && !v.is_hidden && audioLabel(v.language));
+        const seen = new Set();
+        for (const video of videos) {
+          if (seen.has(video.id)) continue;
+          seen.add(video.id);
+          try {
+            const stream = await resolveVideo(anime, anime.slug, video, episodeTitle);
+            if (stream) results.push(stream);
+          } catch (err) {
+            console.warn(`[AnimeUnity] video ${video.id} failed: ${err.message}`);
+          }
+        }
+        if (results.length) break;
       } catch (err) {
-        console.warn(`[AnimeUnity] video ${video.id} failed: ${err.message}`);
+        console.warn('[AnimeUnity] candidate failed:', anime.title_it || anime.title, err.message);
       }
     }
+    if (!results.length) console.warn(`[AnimeUnity] no playable episode for "${media.title}"`);
   } catch (err) {
     console.warn('[AnimeUnity]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'AnimeUnity' });
 }

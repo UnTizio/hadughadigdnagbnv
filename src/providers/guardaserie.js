@@ -1,9 +1,8 @@
 import { getText, absoluteUrl, withQuery } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
-import { uniq } from '../core/util.js';
+import { findTitleCandidates } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { extractVixSrc } from '../core/extractors/vixsrc.js';
 
 const SITE = 'https://guarda-serie.ovh';
@@ -33,19 +32,17 @@ function parseSearch(html) {
 }
 
 async function findShow(media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    try {
-      const url = withQuery(SITE + '/search', { q: query.trim() });
-      const html = await getText(url, { headers: headers() });
-      for (const item of parseSearch(html)) if (!seen.has(item.url)) seen.set(item.url, item);
-    } catch (err) {
-      console.warn('[GuardaSerie] search failed:', err.message);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title], year: 0 }));
-  return best?.item || null;
+  const searchFn = async (query) => {
+    const url = withQuery(SITE + '/search', { q: query.trim() });
+    const html = await getText(url, { headers: headers() });
+    return parseSearch(html);
+  };
+  const { candidates } = await findTitleCandidates(media, searchFn, (item) => ({
+    titles: [item.title],
+    year: 0,
+    url: item.url,
+  }), { onError: (query, err) => console.warn('[GuardaSerie] search failed:', query, err.message) });
+  return candidates[0]?.item || null;
 }
 
 function extractTmdbId(url, html) {
@@ -80,15 +77,20 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     const resolved = await extractVixSrc(`https://vixsrc.to/tv/${siteTmdb}/${wantedSeason}/${wantedEpisode}?lang=it`);
     const stream = makeStream({
       url: resolved.url,
-      name: streamLabel('GuardaSerie', 'ITA'),
+      name: 'GuardaSerie',
       title: 'VixSrc',
       quality: 'Auto',
       type: 'hls',
       headers: resolved.headers,
     });
     if (stream) results.push(stream);
+    return finalizeStreams(results, {
+      provider: 'GuardaSerie',
+      audio: 'ITA',
+      episodeTitle: `S${media.season || 1}E${media.episode || 1}`,
+    });
   } catch (err) {
     console.warn('[GuardaSerie]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'GuardaSerie', audio: 'ITA' });
 }

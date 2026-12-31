@@ -1,9 +1,9 @@
 import { getText, absoluteUrl, withQuery } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
-import { toInt, uniq, decodeJsEscapes } from '../core/util.js';
+import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
+import { toInt, decodeJsEscapes } from '../core/util.js';
 
 const SITE = 'https://animeunion.tv';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36';
@@ -31,23 +31,26 @@ function parseCards(html) {
   return out;
 }
 
-async function findAnime(media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    for (const param of ['q', 'search', 'query']) {
-      try {
-        const html = await getText(withQuery(SITE + '/anime', { [param]: query.trim() }), { headers: headers() });
-        const cards = parseCards(html);
-        for (const card of cards) if (!seen.has(card.url)) seen.set(card.url, card);
-        if (cards.length) break;
-      } catch (err) {
-        console.warn('[AnimeUnion] search failed:', err.message);
-      }
+async function searchSite(query) {
+  for (const param of ['q', 'search', 'query']) {
+    try {
+      const html = await getText(withQuery(SITE + '/anime', { [param]: query.trim() }), { headers: headers() });
+      const cards = parseCards(html);
+      if (cards.length) return cards;
+    } catch (err) {
+      console.warn('[AnimeUnion] search failed:', query, err.message);
     }
   }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title], year: 0 }));
-  return best?.item || null;
+  return [];
+}
+
+async function findAnimeCandidates(media) {
+  const { candidates } = await findTitleCandidates(media, searchSite, (item) => ({
+    titles: [item.title],
+    year: 0,
+    url: item.url,
+  }));
+  return candidates;
 }
 
 function parseEpisodes(html, slug) {
@@ -99,13 +102,13 @@ function qualityLabel(q) {
     .replace(/^\w/, (c) => c.toUpperCase());
 }
 
-function langLabel(language) {
-  if (language === 'SUB_ITA') return 'Sub ITA';
-  if (language === 'DUB_ITA') return 'Dub ITA';
-  return String(language || '').replace(/_/g, ' ').trim();
+function audioLabel(language) {
+  if (language === 'DUB_ITA') return 'DUB';
+  if (language === 'SUB_ITA') return 'SUB';
+  return '';
 }
 
-async function resolveEpisode(episodeUrl) {
+async function resolveEpisode(episodeUrl, episodeTitle) {
   const html = await getText(episodeUrl, { headers: headers() });
   let streams = parseStreams(html);
   if (!streams.length) {
@@ -118,10 +121,13 @@ async function resolveEpisode(episodeUrl) {
     const type = /\.m3u8(\?|$)/i.test(s.url) ? 'hls' : 'mp4';
     return makeStream({
       url: s.url,
-      name: streamLabel('AnimeUnion', langLabel(s.language)),
+      name: 'AnimeUnion',
       title: [quality, s.server].filter(Boolean).join(' · ') || 'AnimeUnion',
       quality: quality || 'Auto',
       type,
+      provider: 'AnimeUnion',
+      audio: audioLabel(s.language) || 'SUB',
+      episodeTitle,
       headers: headers({ Referer: SITE + '/', Accept: '*/*' }),
     });
   }).filter(Boolean);
@@ -131,23 +137,31 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
   const results = [];
   try {
     const media = await resolveMedia(tmdbId, mediaType, season, episode);
-    const anime = await findAnime(media);
-    if (!anime) {
+    const candidates = await findAnimeCandidates(media);
+    if (!candidates.length) {
       console.warn(`[AnimeUnion] no match for "${media.title}"`);
       return results;
     }
-    const slug = anime.url.split('/anime/')[1];
-    const pageHtml = await getText(anime.url, { headers: headers() });
-    const episodes = parseEpisodes(pageHtml, slug);
-    const wanted = media.type === 'movie' ? episodes[0]?.number : media.absoluteEpisode || media.episode;
-    const target = episodes.find((ep) => ep.number === wanted);
-    if (!target) {
-      console.warn(`[AnimeUnion] episode ${wanted} not found for "${media.title}" (${episodes.length} episodes)`);
-      return results;
+    for (const candidate of candidates.slice(0, 3)) {
+      const anime = candidate.item;
+      try {
+        const slug = anime.url.split('/anime/')[1];
+        const pageHtml = await getText(anime.url, { headers: headers() });
+        const episodes = parseEpisodes(pageHtml, slug);
+        const target = pickEpisodeFor(episodes, media, { candidateSeason: candidate.candidateSeason });
+        if (!target) continue;
+        const episodeTitle = target.name && !/^episodio$/i.test(target.name)
+          ? target.name
+          : (media.type === 'movie' ? anime.title : `Episodio ${target.number}`);
+        results.push(...await resolveEpisode(target.url, episodeTitle));
+        if (results.length) break;
+      } catch (err) {
+        console.warn('[AnimeUnion] candidate failed:', anime.title, err.message);
+      }
     }
-    results.push(...await resolveEpisode(target.url));
+    if (!results.length) console.warn(`[AnimeUnion] no playable episode for "${media.title}"`);
   } catch (err) {
     console.warn('[AnimeUnion]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'AnimeUnion' });
 }

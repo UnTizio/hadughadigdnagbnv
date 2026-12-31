@@ -3,8 +3,21 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseVixEmbed } from '../src/core/extractors/vixcloud.js';
 import { parseUpCaptcha } from '../src/providers/onlineserietv.js';
-import { pickBestMatch, parseEpisodeNumber } from '../src/core/match.js';
-import { makeStream, cleanStreams } from '../src/core/stream.js';
+import {
+  buildSearchQueries,
+  pickBestMatch,
+  parseEpisodeNumber,
+  rankMatches,
+  titleScore,
+  pickEpisodeFor,
+} from '../src/core/match.js';
+import {
+  makeStream,
+  cleanStreams,
+  finalizeStreams,
+  formatStreamName,
+  parseMasterPlaylistQuality,
+} from '../src/core/stream.js';
 import { unpackJs, decodeJsEscapes } from '../src/core/util.js';
 import { request } from '../src/core/http.js';
 
@@ -56,6 +69,64 @@ test('makeStream and cleanStreams normalize and dedupe', () => {
   assert.equal(makeStream({ url: 'ftp://bad' }), null);
 });
 
+test('title queries split punctuation and match localized titles', () => {
+  const media = { title: "Vivy ~Fluorite Eye's Song~", originalTitle: "Vivy ~Fluorite Eye's Song~", titles: [] };
+  const queries = buildSearchQueries(media);
+  assert.ok(queries.includes('Vivy'));
+  assert.ok(queries.includes("Fluorite Eye's Song"));
+  assert.ok(titleScore("Vivy ~Fluorite Eye's Song~", 'Vivy: Fluorite Eye’s Song') > 0.95);
+});
+
+test('rankMatches prefers the requested season over another entry', () => {
+  const media = { type: 'tv', title: 'Attack on Titan', titles: ['Attack on Titan'], year: 2017, season: 2, episode: 3 };
+  const ranked = rankMatches(media, [
+    { title: 'Attack on Titan', year: 2013 },
+    { title: 'Attack on Titan Season 2', year: 2017 },
+  ], (item) => ({ titles: [item.title], year: item.year }));
+  assert.equal(ranked[0].item.title, 'Attack on Titan Season 2');
+  assert.equal(ranked[0].candidateSeason, 2);
+});
+
+test('pickEpisodeFor handles unified and season-local numbering', () => {
+  const media = { type: 'tv', season: 2, episode: 3, absoluteEpisode: 15 };
+  assert.equal(pickEpisodeFor([{ number: 15 }], media).number, 15);
+  assert.equal(pickEpisodeFor([{ number: 3 }], media, { candidateSeason: 2 }).number, 3);
+  assert.equal(pickEpisodeFor([{ number: 3 }], media, { candidateSeason: 1 }), null);
+  assert.equal(pickEpisodeFor([{ number: 1 }, { number: 2 }], { type: 'movie' }).number, 1);
+});
+
+test('quality and stream labels use DUB flag, SUB text and resolution', async () => {
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\n720.m3u8\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080\n1080.m3u8';
+  assert.equal(parseMasterPlaylistQuality(master), '1080p');
+  assert.equal(parseMasterPlaylistQuality('#EXTM3U\n#EXTINF:4,\nseg.ts'), '');
+  assert.equal(formatStreamName('AnimeSaturn', 'DUB', '1080p'), 'AnimeSaturn - DUB 🇮🇹 - 1080p');
+  assert.equal(formatStreamName('AnimeSaturn', 'SUB', '1080p'), 'AnimeSaturn - SUB - 1080p');
+
+  const streams = [
+    makeStream({
+      url: 'https://cdn.test/a.mp4',
+      title: 'Server',
+      quality: '1080p',
+      provider: 'AnimeSaturn',
+      audio: 'DUB',
+      episodeTitle: 'Episodio 1',
+    }),
+    makeStream({
+      url: 'https://cdn.test/b.mp4',
+      title: 'Server',
+      quality: '1080p',
+      provider: 'AnimeSaturn',
+      audio: 'SUB',
+      episodeTitle: 'Episodio 1',
+    }),
+  ];
+  const out = await finalizeStreams(streams);
+  assert.equal(out[0].name, 'AnimeSaturn - DUB 🇮🇹 - 1080p');
+  assert.equal(out[0].title, 'Episodio 1 · Server');
+  assert.equal(out[1].name, 'AnimeSaturn - SUB - 1080p');
+  assert.equal(out[0]._meta, undefined);
+});
+
 test('request works without timer globals and reads get-only headers', async () => {
   const previous = {
     setTimeout: globalThis.setTimeout,
@@ -96,7 +167,7 @@ test('manifest lists every source provider with a built bundle', async () => {
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
   const ids = manifest.scrapers.map((s) => s.id).sort();
   assert.deepEqual(ids, [
-    'altadefinizione', 'animesaturn', 'animeunion', 'animeunity', 'animeworld', 'arte',
+    'altadefinizione', 'animemars', 'animesaturn', 'animeunion', 'animeunity', 'animeworld', 'arte',
     'cb01', 'guardaplay', 'guardaserie', 'onlineserietv', 'streamingcommunity',
   ]);
   for (const entry of manifest.scrapers) {

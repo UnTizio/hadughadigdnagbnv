@@ -1,8 +1,8 @@
 import { getText, postForm, withQuery, absoluteUrl } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq, unpackJs, decodeJsEscapes } from '../core/util.js';
 
 const SITES = {
@@ -58,22 +58,20 @@ function parseSearch(html, ver) {
 async function findTitle(media) {
   const ver = version();
   const site = SITES[ver];
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    try {
-      const html = ver === 'v2'
-        ? await getText(withQuery(site + '/', { story: query.trim(), do: 'search', subaction: 'search' }), { headers: headers() })
-        : await postForm(site, { story: query.trim(), do: 'search', subaction: 'search' }, {
-          headers: headers({ 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Referer: site + '/' }),
-        }).then((r) => r.text);
-      for (const item of parseSearch(html, ver)) if (!seen.has(item.url)) seen.set(item.url, item);
-    } catch (err) {
-      console.warn('[AltaDefinizione] search failed:', err.message);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title], year: 0 }));
-  return best?.item || null;
+  const searchFn = async (query) => {
+    const html = ver === 'v2'
+      ? await getText(withQuery(site + '/', { story: query.trim(), do: 'search', subaction: 'search' }), { headers: headers() })
+      : await postForm(site, { story: query.trim(), do: 'search', subaction: 'search' }, {
+        headers: headers({ 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Referer: site + '/' }),
+      }).then((r) => r.text);
+    return parseSearch(html, ver);
+  };
+  const { candidates } = await findTitleCandidates(media, searchFn, (item) => ({
+    titles: [item.title],
+    year: 0,
+    url: item.url,
+  }), { onError: (query, err) => console.warn('[AltaDefinizione] search failed:', query, err.message) });
+  return candidates[0]?.item || null;
 }
 
 function isTvUrl(url) {
@@ -167,7 +165,7 @@ async function resolveMirror(url) {
       if (videoUrl) {
         streams.push(makeStream({
           url: videoUrl,
-          name: streamLabel('AltaDefinizione', 'ITA'),
+          name: 'AltaDefinizione',
           title: 'Dropload',
           quality: 'Auto',
           type: /\.m3u8/i.test(videoUrl) ? 'hls' : 'mp4',
@@ -179,7 +177,7 @@ async function resolveMirror(url) {
       for (const videoUrl of urls) {
         streams.push(makeStream({
           url: videoUrl,
-          name: streamLabel('AltaDefinizione', 'ITA'),
+          name: 'AltaDefinizione',
           title: 'Supervideo',
           quality: 'Auto',
           type: /\.m3u8/i.test(videoUrl) ? 'hls' : 'mp4',
@@ -205,6 +203,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     }
     const page = await loadPage(match.url, ver);
     let mirrors = page.mirrors || [];
+    let episodeTitle = media.title;
     if (page.isTv) {
       const wantedSeason = media.season || 1;
       const wantedEpisode = media.episode || 1;
@@ -214,12 +213,14 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         return results;
       }
       mirrors = ep.mirrors;
+      episodeTitle = `S${wantedSeason}E${wantedEpisode}`;
     }
     for (const mirror of mirrors) {
       results.push(...await resolveMirror(mirror));
     }
+    return finalizeStreams(results, { provider: 'AltaDefinizione', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[AltaDefinizione]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'AltaDefinizione', audio: 'ITA' });
 }

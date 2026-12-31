@@ -1,8 +1,8 @@
 import { getText, getJson, absoluteUrl, withQuery } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq, decodeBase64 } from '../core/util.js';
 
 const SITE = 'https://www.animesaturn.net';
@@ -31,13 +31,13 @@ async function searchSite(query) {
     out.push({ title: clean, url, year: toInt(year, 0) });
   };
 
-  // Current site: JSON search API.
+  // Current site: JSON search API. An empty API result is valid; only fall back on request failure.
   try {
     const data = await getJson(withQuery(SITE + '/api/search', { q: query.trim() }), {
       headers: headers({ Referer: SITE + '/', Accept: 'application/json' }),
     });
     for (const r of data?.results || []) add(r.title, absoluteUrl(SITE + '/', r.url), r.year);
-    if (out.length) return out;
+    return out;
   } catch (err) {
     console.warn('[AnimeSaturn] api search failed:', err.message);
   }
@@ -62,16 +62,15 @@ async function searchSite(query) {
   return out;
 }
 
-async function findAnime(media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    for (const item of await searchSite(query)) {
-      if (!seen.has(item.url)) seen.set(item.url, item);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title], year: item.year }));
-  return best?.item || null;
+async function findAnimeCandidates(media) {
+  const { candidates } = await findTitleCandidates(media, searchSite, (item) => ({
+    titles: [item.title],
+    year: item.year,
+    url: item.url,
+  }), {
+    onError: (query, err) => console.warn('[AnimeSaturn] search failed:', query, err.message),
+  });
+  return candidates;
 }
 
 function parseEpisodes(html) {
@@ -112,16 +111,19 @@ async function resolveSaturnEmbed(embedUrl) {
   return xorDecode(encoded, token);
 }
 
-async function resolveEpisode(episodeUrl) {
+async function resolveEpisode(episodeUrl, episodeTitle) {
   const streams = [];
   const addStream = (url, title, type) => {
     if (!/^https?:\/\//i.test(url)) return;
     const stream = makeStream({
       url,
-      name: streamLabel('AnimeSaturn', 'SUB ITA'),
+      name: 'AnimeSaturn',
       title,
       quality: 'Auto',
       type,
+      provider: 'AnimeSaturn',
+      audio: 'SUB',
+      episodeTitle,
       headers: headers({ Referer: 'https://play.saturncdn.net/', Accept: '*/*' }),
     });
     if (stream) streams.push(stream);
@@ -183,29 +185,35 @@ async function resolveEpisode(episodeUrl) {
       console.warn('[AnimeSaturn] episode page failed:', err.message);
     }
   }
-  return cleanStreams(streams);
+  return streams;
 }
 
 export async function getStreams(tmdbId, mediaType, season, episode) {
   const results = [];
   try {
     const media = await resolveMedia(tmdbId, mediaType, season, episode);
-    const anime = await findAnime(media);
-    if (!anime) {
+    const candidates = await findAnimeCandidates(media);
+    if (!candidates.length) {
       console.warn(`[AnimeSaturn] no match for "${media.title}"`);
       return results;
     }
-    const pageHtml = await getText(anime.url, { headers: headers({ Referer: SITE + '/' }) });
-    const episodes = parseEpisodes(pageHtml);
-    const wanted = media.type === 'movie' ? episodes[0]?.number : media.absoluteEpisode || media.episode;
-    const target = episodes.find((ep) => ep.number === wanted);
-    if (!target) {
-      console.warn(`[AnimeSaturn] episode ${wanted} not found for "${media.title}" (${episodes.length} episodes)`);
-      return results;
+    for (const candidate of candidates.slice(0, 3)) {
+      const anime = candidate.item;
+      try {
+        const pageHtml = await getText(anime.url, { headers: headers({ Referer: SITE + '/' }) });
+        const episodes = parseEpisodes(pageHtml);
+        const target = pickEpisodeFor(episodes, media, { candidateSeason: candidate.candidateSeason });
+        if (!target) continue;
+        const episodeTitle = target.name || (media.type === 'movie' ? anime.title : `Episodio ${target.number}`);
+        results.push(...await resolveEpisode(target.url, episodeTitle));
+        if (results.length) break;
+      } catch (err) {
+        console.warn('[AnimeSaturn] candidate failed:', anime.title, err.message);
+      }
     }
-    results.push(...await resolveEpisode(target.url));
+    if (!results.length) console.warn(`[AnimeSaturn] no playable episode for "${media.title}"`);
   } catch (err) {
     console.warn('[AnimeSaturn]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'AnimeSaturn', audio: 'SUB' });
 }

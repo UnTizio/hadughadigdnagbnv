@@ -1,8 +1,8 @@
 import { CookieJar, get, getText, withQuery } from '../core/http.js';
 import { parseHtml } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq } from '../core/util.js';
 import { extractVixCloud } from '../core/extractors/vixcloud.js';
 
@@ -92,22 +92,17 @@ async function searchSite(session, query) {
 }
 
 async function findTitle(session, media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    try {
-      for (const title of await searchSite(session, query)) {
-        if ((title.type === 'movie' || title.type === 'tv') && title.id && title.slug && !seen.has(title.id)) seen.set(title.id, title);
-      }
-    } catch (err) {
-      console.warn('[StreamingCommunity] search failed:', err.message);
+  const { candidates } = await findTitleCandidates(
+    media,
+    (query) => searchSite(session, query),
+    (title) => ({ titles: [title.name], year: 0, id: title.id }),
+    {
+      filter: (title) => (title.type === 'movie' || title.type === 'tv') && title.id && title.slug
+        && (media.type === 'tv' ? title.type === 'tv' : title.type === 'movie'),
+      onError: (query, err) => console.warn('[StreamingCommunity] search failed:', query, err.message),
     }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (title) => ({ titles: [title.name], year: 0 }));
-  if (!best) return null;
-  if (best.item.type === 'tv' && media.type !== 'tv') return null;
-  if (best.item.type === 'movie' && media.type !== 'movie') return null;
-  return best.item;
+  );
+  return candidates[0]?.item || null;
 }
 
 async function titlePage(session, title, seasonNumber) {
@@ -144,6 +139,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     }
 
     let target = null;
+    let episodeTitle = media.title;
     if (title.type === 'tv') {
       const wantedSeason = media.season || 1;
       const wantedEpisode = media.episode || 1;
@@ -158,6 +154,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         console.warn(`[StreamingCommunity] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
         return results;
       }
+      episodeTitle = target.name || `S${wantedSeason}E${wantedEpisode}`;
     }
 
     const iframe = await getText(iframeUrl(session, title, target), { jar: session.jar, timeout: 15000, headers: { 'User-Agent': UA, Referer: session.main + '/' } });
@@ -170,15 +167,16 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     const resolved = await extractVixCloud(embed, { referer: session.root, jar: session.jar, timeout: 20000 });
     const stream = makeStream({
       url: resolved.url,
-      name: streamLabel('StreamingCommunity', 'ITA'),
+      name: 'StreamingCommunity',
       title: 'VixCloud',
       quality: 'Auto',
       type: 'hls',
       headers: { ...resolved.headers, Referer: session.root },
     });
     if (stream) results.push(stream);
+    return finalizeStreams(results, { provider: 'StreamingCommunity', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[StreamingCommunity]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'StreamingCommunity', audio: 'ITA' });
 }

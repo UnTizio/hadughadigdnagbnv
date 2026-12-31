@@ -1,4 +1,4 @@
-import { DEFAULT_UA } from './http.js';
+import { DEFAULT_UA, getText } from './http.js';
 
 export function detectQuality(text) {
   const s = String(text || '').toLowerCase();
@@ -45,6 +45,14 @@ export function makeStream(input) {
     type,
     headers,
   };
+  if (input.provider || input.audio || input.episodeTitle || input.siteTitle) {
+    stream._meta = {
+      provider: input.provider || '',
+      audio: input.audio || '',
+      episodeTitle: input.episodeTitle || '',
+      siteTitle: input.siteTitle || '',
+    };
+  }
   if (Array.isArray(input.subtitles) && input.subtitles.length) {
     stream.subtitles = input.subtitles
       .filter((sub) => sub && sub.url)
@@ -72,4 +80,71 @@ export function cleanStreams(streams) {
 
 export function streamLabel(provider, language) {
   return language ? `${provider} · ${language}` : provider;
+}
+
+export function formatAudioLabel(audio) {
+  const raw = String(audio || '').trim();
+  if (!raw) return '';
+  const upper = raw.toUpperCase();
+  if (upper === 'DUB' || upper === 'DUB ITA' || upper === 'DUBBED' || upper === 'DOPPIAGGIO') return 'DUB 🇮🇹';
+  if (upper === 'SUB' || upper === 'SUB ITA' || upper === 'SUBBED' || upper === 'SOTTOTITOLI') return 'SUB';
+  return raw;
+}
+
+export function formatStreamName(provider, audio, quality) {
+  return [provider, formatAudioLabel(audio), quality || 'Auto'].filter(Boolean).join(' - ');
+}
+
+/** Highest resolution advertised by an HLS master playlist, or '' for a media playlist. */
+export function parseMasterPlaylistQuality(text) {
+  let best = 0;
+  for (const match of String(text || '').matchAll(/RESOLUTION=\d+x(\d+)/gi)) {
+    best = Math.max(best, Number(match[1]) || 0);
+  }
+  if (!best) {
+    for (const match of String(text || '').matchAll(/NAME="[^"]*?\b(\d{3,4})p\b[^"]*"/gi)) {
+      best = Math.max(best, Number(match[1]) || 0);
+    }
+  }
+  return best ? `${best}p` : '';
+}
+
+export async function resolveStreamQuality(stream, options = {}) {
+  if (stream.quality && stream.quality !== 'Auto') return stream.quality;
+  if (stream.type !== 'hls' || !/\.m3u8|\/playlist\//i.test(stream.url)) return stream.quality || 'Auto';
+  try {
+    const text = await getText(stream.url, { headers: stream.headers, timeout: options.timeout || 10000 });
+    return parseMasterPlaylistQuality(text) || stream.quality || 'Auto';
+  } catch (_) {
+    return stream.quality || 'Auto';
+  }
+}
+
+/** Resolve quality, build the final provider label and attach the fetched episode title. */
+export async function finalizeStreams(streams, context = {}) {
+  const list = cleanStreams(streams);
+  const cache = new Map();
+  const out = [];
+  for (const stream of list) {
+    const meta = stream._meta || {};
+    const provider = meta.provider || context.provider || '';
+    const audio = meta.audio || context.audio || '';
+    const episodeTitle = meta.episodeTitle || context.episodeTitle || '';
+    if (!stream.quality || stream.quality === 'Auto') {
+      let pending = cache.get(stream.url);
+      if (!pending) {
+        pending = resolveStreamQuality(stream, context);
+        cache.set(stream.url, pending);
+      }
+      const quality = await pending;
+      if (quality) stream.quality = quality;
+    }
+    if (provider) stream.name = formatStreamName(provider, audio, stream.quality);
+    if (episodeTitle && !String(stream.title || '').includes(episodeTitle)) {
+      stream.title = [episodeTitle, stream.title].filter(Boolean).join(' · ');
+    }
+    delete stream._meta;
+    out.push(stream);
+  }
+  return cleanStreams(out);
 }

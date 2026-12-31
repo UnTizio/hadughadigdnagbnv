@@ -31,8 +31,11 @@ await withMockTmdb(media, async () => {
       if (/\.m3u8/.test(stream.url) || stream.type === 'hls') {
         try {
           const res = await fetch(stream.url, { headers: stream.headers || {}, redirect: 'follow' });
-          const text = await res.text();
-          console.log(`  probe: HTTP ${res.status}, ${text.includes('#EXTM3U') ? 'valid m3u8' : 'not an m3u8'}, ${text.length} chars`);
+          const reader = res.body.getReader();
+          const first = await reader.read();
+          const text = first.value ? new TextDecoder().decode(first.value.slice(0, 8192)) : '';
+          await reader.cancel();
+          console.log(`  probe: HTTP ${res.status}, ${text.includes('#EXTM3U') ? 'valid m3u8' : 'not an m3u8'}, ${first.value?.length || 0} bytes sampled`);
         } catch (err) {
           console.log(`  probe failed: ${err.message}`);
         }

@@ -1,7 +1,7 @@
 import { getJson } from '../core/http.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { buildSearchQueries, rankMatches } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq } from '../core/util.js';
 
 const API = 'https://api.arte.tv/api';
@@ -87,11 +87,7 @@ async function searchArte(query, lang) {
 }
 
 async function findItem(media, mediaType, lang) {
-  const queries = uniq([
-    ...(Array.isArray(media.titles) ? media.titles : []),
-    media.title,
-    media.originalTitle,
-  ]).slice(0, 5);
+  const queries = buildSearchQueries(media, { limit: 8 });
   const seen = new Map();
   for (const query of queries) {
     try {
@@ -103,16 +99,23 @@ async function findItem(media, mediaType, lang) {
     } catch (err) {
       console.warn(`[Arte] search "${query}" failed: ${err.message}`);
     }
+    const all = [...seen.values()];
+    if (mediaType === 'tv') {
+      const bestCollection = rankMatches(media, all.filter(isCollection), itemInfo)[0];
+      if (bestCollection && bestCollection.score >= 0.86) return bestCollection.item;
+    }
+    const best = rankMatches(media, all, itemInfo)[0];
+    if (best && best.score >= 0.9) return best.item;
   }
   const all = [...seen.values()];
   if (!all.length) return null;
 
   if (mediaType === 'tv') {
     const collections = all.filter(isCollection);
-    const bestCollection = pickBestMatch(media, collections, itemInfo);
+    const bestCollection = rankMatches(media, collections, itemInfo)[0];
     if (bestCollection) return bestCollection.item;
   }
-  const best = pickBestMatch(media, all, itemInfo);
+  const best = rankMatches(media, all, itemInfo)[0];
   return best ? best.item : null;
 }
 
@@ -177,7 +180,7 @@ function versionScore(version, lang) {
   return score;
 }
 
-async function streamsForId(playerId, lang) {
+async function streamsForId(playerId, lang, episodeTitle) {
   const url = `${API}/player/v2/config/${lang}/${encodeURIComponent(playerId)}`;
   let attrs;
   try {
@@ -194,7 +197,7 @@ async function streamsForId(playerId, lang) {
     return [];
   }
 
-  const name = streamLabel('Arte', LANG_NAMES[lang] || lang);
+  const audio = LANG_NAMES[lang] || lang;
   const ranked = streams.map((stream, index) => {
     const versions = Array.isArray(stream.versions) ? stream.versions : [];
     let matchScore = 0;
@@ -211,10 +214,13 @@ async function streamsForId(playerId, lang) {
     const isHls = /\.m3u8(\?|$)/i.test(String(stream.url || '')) || /HLS/i.test(String(stream.protocol || ''));
     const result = makeStream({
       url: stream.url,
-      name,
+      name: 'Arte',
       title,
       quality,
       type: isHls ? 'hls' : undefined,
+      provider: 'Arte',
+      audio,
+      episodeTitle,
       headers: { Referer: 'https://www.arte.tv/', Origin: 'https://www.arte.tv' },
     });
     return { result, matchScore, index };
@@ -226,8 +232,9 @@ async function streamsForId(playerId, lang) {
 
 export async function getStreams(tmdbId, mediaType, season, episode) {
   const results = [];
+  const lang = currentLang();
+  const audio = LANG_NAMES[lang] || lang;
   try {
-    const lang = currentLang();
     const media = await resolveMedia(tmdbId, mediaType, season, episode);
     const type = /tv|series|show/i.test(String(mediaType || media.type || '')) ? 'tv' : 'movie';
 
@@ -248,9 +255,12 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       console.warn('[Arte] matched item has no player id');
       return results;
     }
-    results.push(...await streamsForId(playerId, lang));
+    const episodeTitle = type === 'tv'
+      ? [target?.title, target?.subtitle].filter(Boolean).join(' - ') || `Episodio ${media.episode || 1}`
+      : (target?.title || media.title);
+    results.push(...await streamsForId(playerId, lang, episodeTitle));
   } catch (err) {
     console.warn(`[Arte] ${err?.message || err}`);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'Arte', audio });
 }

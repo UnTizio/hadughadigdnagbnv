@@ -355,6 +355,7 @@ var ARTICLES = [
   "gli ",
   "le ",
   "l'",
+  "l ",
   "un ",
   "uno ",
   "una ",
@@ -368,21 +369,143 @@ var ARTICLES = [
   "die ",
   "das "
 ];
+var STOPWORDS = /* @__PURE__ */ new Set([
+  "il",
+  "lo",
+  "la",
+  "i",
+  "gli",
+  "le",
+  "l",
+  "un",
+  "uno",
+  "una",
+  "the",
+  "a",
+  "an",
+  "of",
+  "and",
+  "or",
+  "to",
+  "in",
+  "on",
+  "at",
+  "for",
+  "with",
+  "from",
+  "by",
+  "di",
+  "del",
+  "dello",
+  "della",
+  "dei",
+  "degli",
+  "delle",
+  "da",
+  "dal",
+  "dallo",
+  "dalla",
+  "dai",
+  "dagli",
+  "dalle",
+  "in",
+  "con",
+  "su",
+  "sul",
+  "sullo",
+  "sulla",
+  "sui",
+  "sugli",
+  "sulle",
+  "per",
+  "tra",
+  "fra",
+  "e",
+  "ed",
+  "o",
+  "od",
+  "che",
+  "non",
+  "nel",
+  "nello",
+  "nella",
+  "nei",
+  "negli",
+  "nelle",
+  "al",
+  "allo",
+  "alla",
+  "ai",
+  "agli",
+  "alle",
+  "col",
+  "coi",
+  "season",
+  "stagione",
+  "part",
+  "parte",
+  "sub",
+  "ita",
+  "dub"
+]);
+function stripDiacritics(value) {
+  return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+}
 function normalizeTitle(value) {
-  let s = String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " e ").replace(/[’'`]/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-  return s;
+  return stripDiacritics(value).toLowerCase().replace(/&/g, " e ").replace(/[’'`´]/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function stripSeasonMarkers(value) {
+  return String(value || "").replace(/\b(?:season|stagione)\s*[.\-_]?\s*\d{1,2}\b/gi, " ").replace(/\b\d{1,2}(?:nd|rd|th)\s+season\b/gi, " ").replace(/(^|[\s([\-–—])s\s*\d{1,2}(?=$|[\s)\]])/gi, " ").replace(/\s+/g, " ").trim();
+}
+function seasonFromTitle(value) {
+  const s = String(value || "");
+  let m = s.match(/\b(?:season|stagione)\s*[.\-_]?\s*(\d{1,2})\b/i);
+  if (m) return toInt(m[1], 0);
+  m = s.match(/\b(\d{1,2})(?:nd|rd|th)\s+season\b/i);
+  if (m) return toInt(m[1], 0);
+  m = s.match(/(?:^|[\s([\-–—])s\s*(\d{1,2})(?=$|[\s)\]])/i);
+  return m ? toInt(m[1], 0) : 0;
+}
+function cleanQuery(value) {
+  return String(value || "").normalize("NFC").replace(/[’'`´]/g, "").replace(/[~:;,.!?…"“”«»()\[\]{}<>|/\\–—−_]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function splitTitleParts(value) {
+  const text = String(value || "").replace(/[~–—−|/\\:;()\[\]{}]+/g, "|").replace(/\s+-\s+/g, "|");
+  return uniq(
+    text.split("|").map((part) => part.replace(/\s+/g, " ").replace(/^[\s\-'"]+|[\s\-'"]+$/g, "").trim()).filter(Boolean)
+  );
+}
+function withoutLeadingArticle(variants) {
+  const expanded = [];
+  for (const variant of uniq(variants.filter(Boolean))) {
+    expanded.push(variant);
+    for (const article of ARTICLES) {
+      if (variant.startsWith(article) && variant.length > article.length + 2) {
+        expanded.push(variant.slice(article.length).trim());
+      }
+    }
+  }
+  return uniq(expanded.filter(Boolean));
+}
+function fullTitleVariants(value) {
+  return withoutLeadingArticle([
+    normalizeTitle(value),
+    normalizeTitle(stripSeasonMarkers(value))
+  ]);
 }
 function titleVariants(value) {
-  const base = normalizeTitle(value);
-  const out = [base];
-  for (const article of ARTICLES) {
-    if (base.startsWith(article) && base.length > article.length + 2) out.push(base.slice(article.length).trim());
-  }
-  return uniq(out.filter(Boolean));
+  const out = [...fullTitleVariants(value)];
+  for (const part of splitTitleParts(value)) out.push(normalizeTitle(part));
+  return withoutLeadingArticle(out);
+}
+function contentTokenList(value) {
+  const tokens = normalizeTitle(value).split(" ").filter(Boolean);
+  const kept = tokens.filter((token) => !STOPWORDS.has(token));
+  return kept.length ? kept : tokens;
 }
 function tokenScore(a, b) {
-  const ta = a.split(" ").filter(Boolean);
-  const tb = b.split(" ").filter(Boolean);
+  const ta = contentTokenList(a);
+  const tb = contentTokenList(b);
   if (!ta.length || !tb.length) return 0;
   const setA = new Set(ta);
   const setB = new Set(tb);
@@ -392,22 +515,54 @@ function tokenScore(a, b) {
   const recall = common / setB.size;
   return precision + recall === 0 ? 0 : 2 * precision * recall / (precision + recall);
 }
+function bigramScore(a, b) {
+  if (a.length < 4 || b.length < 4) return 0;
+  const grams = (s) => {
+    const map = /* @__PURE__ */ new Map();
+    for (let i = 0; i < s.length - 1; i++) {
+      const gram = s.slice(i, i + 2);
+      map.set(gram, (map.get(gram) || 0) + 1);
+    }
+    return map;
+  };
+  const ga = grams(a);
+  const gb = grams(b);
+  let common = 0;
+  let total = 0;
+  for (const [gram, count] of ga) {
+    total += count;
+    if (gb.has(gram)) common += Math.min(count, gb.get(gram));
+  }
+  for (const count of gb.values()) total += count;
+  return total ? 2 * common / total : 0;
+}
 function titleScore(wanted, candidate) {
-  const a = uniq((Array.isArray(wanted) ? wanted : [wanted]).flatMap(titleVariants));
-  const b = uniq((Array.isArray(candidate) ? candidate : [candidate]).flatMap(titleVariants));
+  const wantedList = Array.isArray(wanted) ? wanted : [wanted];
+  const candidateList = Array.isArray(candidate) ? candidate : [candidate];
+  const fullA = uniq(wantedList.flatMap(fullTitleVariants));
+  const fullB = uniq(candidateList.flatMap(fullTitleVariants));
+  for (const x of fullA) {
+    for (const y of fullB) {
+      if (x && y && x === y) return 1;
+    }
+  }
+  const a = uniq(wantedList.flatMap(titleVariants));
+  const b = uniq(candidateList.flatMap(titleVariants));
   let best = 0;
   for (const x of a) {
     for (const y of b) {
       if (!x || !y) continue;
-      if (x === y) return 1;
+      if (x === y) {
+        best = Math.max(best, 0.8);
+        continue;
+      }
       const shorter = x.length <= y.length ? x : y;
       const longer = x.length <= y.length ? y : x;
       if (shorter.length >= 4 && longer.includes(shorter)) {
-        best = Math.max(best, 0.8 + 0.15 * (shorter.length / longer.length));
-      } else {
-        const token = tokenScore(x, y);
-        best = Math.max(best, token * 0.82);
+        const ratio = shorter.length / longer.length;
+        best = Math.max(best, 0.68 + 0.28 * ratio);
       }
+      best = Math.max(best, tokenScore(x, y) * 0.86, bigramScore(x, y) * 0.72);
     }
   }
   return best;
@@ -422,21 +577,112 @@ function yearScore(wantedYear, candidateYear) {
   if (diff === 2) return 0.38;
   return 0;
 }
-function pickBestMatch(media, items, info, options = {}) {
-  var _a, _b;
+function seasonCompatibility(media, meta, candidateTitles) {
+  if (!media || media.type !== "tv") return { delta: 0, candidateSeason: 0, compatible: true };
+  const wanted = toInt(media.season, 1) || 1;
+  let candidateSeason = toInt(meta.season, 0);
+  if (!candidateSeason) {
+    for (const title of candidateTitles) {
+      candidateSeason = seasonFromTitle(title);
+      if (candidateSeason) break;
+    }
+  }
+  if (!candidateSeason) return { delta: 0, candidateSeason: 0, compatible: true };
+  if (candidateSeason === wanted) return { delta: 0.08, candidateSeason, compatible: true };
+  return { delta: -0.28, candidateSeason, compatible: false };
+}
+function rankMatches(media, items, info, options = {}) {
+  var _a, _b, _c;
   const minTitle = (_a = options.minTitle) != null ? _a : 0.58;
-  const wantedTitles = ((_b = media.titles) == null ? void 0 : _b.length) ? media.titles : [media.title, media.originalTitle];
-  let best = null;
+  const minScore = (_b = options.minScore) != null ? _b : 0.5;
+  const wantedTitles = ((_c = media.titles) == null ? void 0 : _c.length) ? media.titles : [media.title, media.originalTitle];
+  const ranked = [];
   for (const item of items || []) {
     const meta = info(item) || {};
-    const candidateTitles = meta.titles || [meta.title];
+    const candidateTitles = (meta.titles || [meta.title]).filter(Boolean);
+    if (!candidateTitles.length) continue;
     const t = titleScore(wantedTitles, candidateTitles);
     if (t < minTitle) continue;
     const y = yearScore(media.year, meta.year);
-    const score = t * 0.78 + y * 0.22;
-    if (!best || score > best.score) best = { item, score, titleScore: t, yearScore: y };
+    const season = seasonCompatibility(media, meta, candidateTitles);
+    const score = Math.max(0, Math.min(1, t * 0.78 + y * 0.22 + season.delta));
+    if (score < minScore) continue;
+    ranked.push({
+      item,
+      score,
+      titleScore: t,
+      yearScore: y,
+      candidateSeason: season.candidateSeason,
+      seasonCompatible: season.compatible
+    });
   }
-  return best && best.score >= 0.5 ? best : null;
+  ranked.sort((left, right) => right.score - left.score || right.titleScore - left.titleScore);
+  return ranked;
+}
+function validQuery(query) {
+  const tokens = normalizeTitle(query).split(" ").filter(Boolean);
+  if (!tokens.length) return false;
+  if (tokens.length === 1 && tokens[0].length < 2) return false;
+  if (tokens.every((token) => STOPWORDS.has(token))) return false;
+  return true;
+}
+function buildSearchQueries(media, options = {}) {
+  const limit = options.limit || 12;
+  const titles = uniq([
+    ...Array.isArray(media == null ? void 0 : media.titles) ? media.titles : [],
+    media == null ? void 0 : media.title,
+    media == null ? void 0 : media.originalTitle
+  ].filter(Boolean));
+  const queries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    const query = String(value || "").replace(/\s+/g, " ").trim();
+    if (!query || !validQuery(query)) return;
+    const key = query.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    queries.push(query);
+  };
+  for (const title of titles) {
+    add(title);
+    add(cleanQuery(title));
+    const base = cleanQuery(stripSeasonMarkers(title));
+    add(base);
+    for (const part of splitTitleParts(title)) {
+      add(part);
+      add(cleanQuery(part));
+    }
+    const keywords = contentTokenList(title).join(" ");
+    if (keywords.split(" ").length >= 2) add(keywords);
+  }
+  return queries.slice(0, limit);
+}
+async function findTitleCandidates(media, searchFn, info, options = {}) {
+  var _a, _b, _c, _d, _e;
+  const queries = options.queries || buildSearchQueries(media, options);
+  const seen = /* @__PURE__ */ new Map();
+  let ranked = [];
+  let tried = 0;
+  for (const query of queries) {
+    tried++;
+    try {
+      const items = await searchFn(query) || [];
+      for (const item of items) {
+        if (options.filter && !options.filter(item)) continue;
+        const meta = info(item) || {};
+        const key = (_c = (_b = (_a = meta.key) != null ? _a : meta.url) != null ? _b : meta.id) != null ? _c : JSON.stringify(item);
+        if (!seen.has(key)) seen.set(key, item);
+      }
+    } catch (err) {
+      if (options.onError) options.onError(query, err);
+    }
+    ranked = rankMatches(media, [...seen.values()], info, options);
+    if (ranked.length && ranked[0].score >= ((_d = options.stopScore) != null ? _d : 0.86) && ranked[0].titleScore >= ((_e = options.stopTitle) != null ? _e : 0.78)) {
+      break;
+    }
+    if (options.maxQueries && tried >= options.maxQueries) break;
+  }
+  return { candidates: ranked, queriesTried: tried };
 }
 
 // src/core/stream.js
@@ -482,6 +728,14 @@ function makeStream(input) {
     type,
     headers: headers2
   };
+  if (input.provider || input.audio || input.episodeTitle || input.siteTitle) {
+    stream._meta = {
+      provider: input.provider || "",
+      audio: input.audio || "",
+      episodeTitle: input.episodeTitle || "",
+      siteTitle: input.siteTitle || ""
+    };
+  }
   if (Array.isArray(input.subtitles) && input.subtitles.length) {
     stream.subtitles = input.subtitles.filter((sub) => sub && sub.url).map((sub) => ({
       url: String(sub.url),
@@ -503,8 +757,65 @@ function cleanStreams(streams) {
   }
   return out;
 }
-function streamLabel(provider, language) {
-  return language ? `${provider} \xB7 ${language}` : provider;
+function formatAudioLabel(audio) {
+  const raw = String(audio || "").trim();
+  if (!raw) return "";
+  const upper = raw.toUpperCase();
+  if (upper === "DUB" || upper === "DUB ITA" || upper === "DUBBED" || upper === "DOPPIAGGIO") return "DUB \u{1F1EE}\u{1F1F9}";
+  if (upper === "SUB" || upper === "SUB ITA" || upper === "SUBBED" || upper === "SOTTOTITOLI") return "SUB";
+  return raw;
+}
+function formatStreamName(provider, audio, quality) {
+  return [provider, formatAudioLabel(audio), quality || "Auto"].filter(Boolean).join(" - ");
+}
+function parseMasterPlaylistQuality(text) {
+  let best = 0;
+  for (const match of String(text || "").matchAll(/RESOLUTION=\d+x(\d+)/gi)) {
+    best = Math.max(best, Number(match[1]) || 0);
+  }
+  if (!best) {
+    for (const match of String(text || "").matchAll(/NAME="[^"]*?\b(\d{3,4})p\b[^"]*"/gi)) {
+      best = Math.max(best, Number(match[1]) || 0);
+    }
+  }
+  return best ? `${best}p` : "";
+}
+async function resolveStreamQuality(stream, options = {}) {
+  if (stream.quality && stream.quality !== "Auto") return stream.quality;
+  if (stream.type !== "hls" || !/\.m3u8|\/playlist\//i.test(stream.url)) return stream.quality || "Auto";
+  try {
+    const text = await getText(stream.url, { headers: stream.headers, timeout: options.timeout || 1e4 });
+    return parseMasterPlaylistQuality(text) || stream.quality || "Auto";
+  } catch (_) {
+    return stream.quality || "Auto";
+  }
+}
+async function finalizeStreams(streams, context = {}) {
+  const list = cleanStreams(streams);
+  const cache2 = /* @__PURE__ */ new Map();
+  const out = [];
+  for (const stream of list) {
+    const meta = stream._meta || {};
+    const provider = meta.provider || context.provider || "";
+    const audio = meta.audio || context.audio || "";
+    const episodeTitle = meta.episodeTitle || context.episodeTitle || "";
+    if (!stream.quality || stream.quality === "Auto") {
+      let pending = cache2.get(stream.url);
+      if (!pending) {
+        pending = resolveStreamQuality(stream, context);
+        cache2.set(stream.url, pending);
+      }
+      const quality = await pending;
+      if (quality) stream.quality = quality;
+    }
+    if (provider) stream.name = formatStreamName(provider, audio, stream.quality);
+    if (episodeTitle && !String(stream.title || "").includes(episodeTitle)) {
+      stream.title = [episodeTitle, stream.title].filter(Boolean).join(" \xB7 ");
+    }
+    delete stream._meta;
+    out.push(stream);
+  }
+  return cleanStreams(out);
 }
 
 // src/providers/cb01.js
@@ -552,31 +863,25 @@ function parsePosts(html) {
   });
   return posts;
 }
-async function findTitle(root, media) {
-  const queries = uniq([...media.titles || [], media.title, media.originalTitle]).slice(0, 4);
-  const seen = /* @__PURE__ */ new Map();
+async function findCandidates(root, media) {
   const isTv = media.type === "tv";
-  for (const query of queries) {
+  const searchFn = async (query) => {
     const base = isTv ? `${root}/serietv/` : `${root}/`;
-    try {
-      const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + "/" }) });
-      for (const post2 of parsePosts(html)) {
-        const key = post2.permalink;
-        if (seen.has(key)) continue;
-        const year = isTv ? 0 : toInt((String(post2.title).match(/\((\d{4})\)/) || [])[1], 0);
-        seen.set(key, {
-          title: fixTitle(post2.title, !isTv),
-          rawTitle: post2.title,
-          url: absoluteUrl(root + "/", post2.permalink),
-          year
-        });
-      }
-    } catch (err) {
-      console.warn("[CB01] search failed:", err.message);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title, item.rawTitle], year: item.year }));
-  return (best == null ? void 0 : best.item) || null;
+    const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + "/" }) });
+    return parsePosts(html).map((post2) => ({
+      title: fixTitle(post2.title, !isTv),
+      rawTitle: post2.title,
+      url: absoluteUrl(root + "/", post2.permalink),
+      year: isTv ? 0 : toInt((String(post2.title).match(/\((\d{4})\)/) || [])[1], 0)
+    }));
+  };
+  const { candidates } = await findTitleCandidates(media, searchFn, (item) => ({
+    titles: [item.title, item.rawTitle],
+    year: item.year,
+    season: seasonFromTitle(item.rawTitle),
+    url: item.url
+  }), { onError: (query, err) => console.warn("[CB01] search failed:", query, err.message) });
+  return candidates;
 }
 function parseMovieLinks(html) {
   const $ = parseHtml(html);
@@ -711,7 +1016,7 @@ async function resolveFinalLink(url, episode) {
       if (m3u8) {
         streams.push(makeStream({
           url: m3u8,
-          name: streamLabel("CB01", "ITA"),
+          name: "CB01",
           title: "MaxStream",
           quality: "Auto",
           type: "hls",
@@ -723,7 +1028,7 @@ async function resolveFinalLink(url, episode) {
       if (videoUrl) {
         streams.push(makeStream({
           url: videoUrl,
-          name: streamLabel("CB01", "ITA"),
+          name: "CB01",
           title: "MixDrop",
           quality: "Auto",
           type: /\.m3u8/i.test(videoUrl) ? "hls" : "mp4",
@@ -745,23 +1050,42 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       console.warn("[CB01] no reachable site domain");
       return results;
     }
-    const match = await findTitle(root, media);
-    if (!match) {
+    const candidates = await findCandidates(root, media);
+    if (!candidates.length) {
       console.warn(`[CB01] no match for "${media.title}"`);
       return results;
     }
-    const html = await getText(match.url, { headers: headers({ Referer: root + "/" }) });
-    let links = [];
-    if (media.type === "tv") {
-      const episodes = parseEpisodes(html);
-      const wantedSeason = media.season || 1;
-      const wantedEpisode = media.episode || 1;
-      const target = episodes.find((ep) => ep.season === wantedSeason && ep.episode === wantedEpisode);
-      if (!target) {
-        console.warn(`[CB01] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
-        return results;
+    const wantedSeason = media.season || 1;
+    const wantedEpisode = media.episode || 1;
+    let html = "";
+    let target = null;
+    for (const candidate of candidates.slice(0, 3)) {
+      const item = candidate.item;
+      try {
+        const pageHtml = await getText(item.url, { headers: headers({ Referer: root + "/" }) });
+        if (media.type === "tv") {
+          const episodes = parseEpisodes(pageHtml);
+          const found = episodes.find((ep) => ep.season === wantedSeason && ep.episode === wantedEpisode);
+          if (!found) continue;
+          html = pageHtml;
+          target = found;
+          break;
+        }
+        html = pageHtml;
+        break;
+      } catch (err) {
+        console.warn("[CB01] candidate failed:", item.title, err.message);
       }
+    }
+    if (!html) {
+      console.warn(`[CB01] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
+      return results;
+    }
+    let links = [];
+    let episodeTitle = media.title;
+    if (media.type === "tv") {
       links = target.links;
+      episodeTitle = target.name || `S${wantedSeason}E${wantedEpisode}`;
       const uprot = links.find((l) => /uprot/i.test(l));
       if (uprot && links.length === 1) {
         const resolved = await resolveEpisodeLink(uprot, wantedEpisode);
@@ -794,10 +1118,11 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     const filtered = links.filter((l) => /uprot|stayonline|maxstream|mixdrop|m1xdrop/i.test(l));
     const chosen = filtered.length > 2 ? filtered.slice(0, 2) : filtered;
     for (const link of chosen) {
-      results.push(...await resolveFinalLink(link, media.episode || 1));
+      results.push(...await resolveFinalLink(link, wantedEpisode));
     }
+    return finalizeStreams(results, { provider: "CB01", audio: "ITA", episodeTitle });
   } catch (err) {
     console.warn("[CB01]", (err == null ? void 0 : err.message) || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: "CB01", audio: "ITA" });
 }

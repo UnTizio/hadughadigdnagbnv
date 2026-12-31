@@ -1,8 +1,8 @@
 import { get, getText, post, withQuery, absoluteUrl } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
-import { pickBestMatch } from '../core/match.js';
-import { makeStream, cleanStreams, streamLabel } from '../core/stream.js';
+import { findTitleCandidates } from '../core/match.js';
+import { makeStream, finalizeStreams } from '../core/stream.js';
 import { toInt, uniq, unpackJs } from '../core/util.js';
 
 const SITE = 'https://onlineserietv.lol';
@@ -306,18 +306,16 @@ function parseCards(html) {
 }
 
 async function findTitle(media) {
-  const queries = uniq([...(media.titles || []), media.title, media.originalTitle]).slice(0, 4);
-  const seen = new Map();
-  for (const query of queries) {
-    try {
-      const html = await getText(withQuery(SITE + '/', { s: query.trim() }), { headers: headers({ Referer: SITE + '/' }) });
-      for (const item of parseCards(html)) if (!seen.has(item.url)) seen.set(item.url, item);
-    } catch (err) {
-      console.warn('[OnlineSerieTV] search failed:', err.message);
-    }
-  }
-  const best = pickBestMatch(media, [...seen.values()], (item) => ({ titles: [item.title], year: 0 }));
-  return best?.item || null;
+  const searchFn = async (query) => {
+    const html = await getText(withQuery(SITE + '/', { s: query.trim() }), { headers: headers({ Referer: SITE + '/' }) });
+    return parseCards(html);
+  };
+  const { candidates } = await findTitleCandidates(media, searchFn, (item) => ({
+    titles: [item.title],
+    year: 0,
+    url: item.url,
+  }), { onError: (query, err) => console.warn('[OnlineSerieTV] search failed:', query, err.message) });
+  return candidates[0]?.item || null;
 }
 
 function parseMovieLinks(html) {
@@ -359,6 +357,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     }
     const html = await getText(match.url, { headers: headers({ Referer: SITE + '/' }) });
     let links = [];
+    let episodeTitle = media.title;
     if (media.type === 'movie') {
       links = parseMovieLinks(html);
     } else {
@@ -371,6 +370,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         return results;
       }
       links = target.links;
+      episodeTitle = `S${wantedSeason}E${wantedEpisode}`;
     }
     for (const link of links) {
       if (!/uprot/i.test(link) || /msd|fxf/i.test(link)) continue;
@@ -382,7 +382,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         }
         results.push(makeStream({
           url: m3u8,
-          name: streamLabel('OnlineSerieTV', 'ITA'),
+          name: 'OnlineSerieTV',
           title: 'MaxStream',
           quality: 'Auto',
           type: 'hls',
@@ -392,8 +392,9 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
         console.warn('[OnlineSerieTV] resolve error:', err.message);
       }
     }
+    return finalizeStreams(results, { provider: 'OnlineSerieTV', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[OnlineSerieTV]', err?.message || err);
   }
-  return cleanStreams(results);
+  return finalizeStreams(results, { provider: 'OnlineSerieTV', audio: 'ITA' });
 }
