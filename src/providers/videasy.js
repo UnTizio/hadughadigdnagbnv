@@ -55,6 +55,7 @@ export function parseVideoEasySources(result, media) {
 
 export async function getStreams(tmdbId, mediaType, season, episode) {
   const results = [];
+  if (!/^\d+$/.test(String(tmdbId ?? ''))) return results;
   try {
     const media = await resolveMedia(tmdbId, mediaType, season, episode);
     const url = buildVideoEasyUrl(media, tmdbId);

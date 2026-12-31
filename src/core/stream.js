@@ -120,6 +120,19 @@ export async function resolveStreamQuality(stream, options = {}) {
   }
 }
 
+function qualityRank(quality) {
+  const s = String(quality || '').toLowerCase();
+  if (/2160|4k|uhd/.test(s)) return 10;
+  if (/1440/.test(s)) return 20;
+  if (/1080/.test(s)) return 30;
+  if (s === 'auto' || /adaptive/.test(s)) return 40;
+  if (/720/.test(s)) return 50;
+  if (/480/.test(s)) return 60;
+  if (/360/.test(s)) return 70;
+  if (/240/.test(s)) return 80;
+  return 55;
+}
+
 /** Resolve quality, build the final provider label and attach the fetched episode title. */
 export async function finalizeStreams(streams, context = {}) {
   const list = cleanStreams(streams);
@@ -148,5 +161,9 @@ export async function finalizeStreams(streams, context = {}) {
     delete stream._meta;
     out.push(stream);
   }
-  return cleanStreams(out);
+  const ordered = out
+    .map((stream, order) => ({ stream, order, rank: qualityRank(stream.quality) }))
+    .sort((left, right) => left.rank - right.rank || left.order - right.order)
+    .map((entry) => entry.stream);
+  return cleanStreams(ordered);
 }

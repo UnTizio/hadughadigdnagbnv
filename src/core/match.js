@@ -322,7 +322,7 @@ export async function findTitleCandidates(media, searchFn, info, options = {}) {
 /** Episode numbers to try for a TV request, in preference order. */
 export function episodeNumbersFor(media, options = {}) {
   if (!media || media.type !== 'tv') return [];
-  const local = toInt(media.episode, 0);
+  const local = toInt(media.episode, 0) || 1;
   const absolute = toInt(media.absoluteEpisode, 0) || local;
   const season = toInt(media.season, 1) || 1;
   const candidateSeason = toInt(options.candidateSeason, 0);

@@ -20,6 +20,7 @@ import {
 } from '../src/core/stream.js';
 import { unpackJs, decodeJsEscapes } from '../src/core/util.js';
 import { request } from '../src/core/http.js';
+import { resolveMedia, clearTmdbCache } from '../src/core/tmdb.js';
 
 test('parseVixEmbed reads masterPlaylist and canPlayFHD', () => {
   const script = `window.streams = [{"name":"Server1"}]; window.masterPlaylist = { params: { 'token': 'abc123', 'expires': '1803862509', 'asn': '', }, url: 'https://vixcloud.cc/playlist/231534', } window.canPlayFHD = true`;
@@ -126,6 +127,88 @@ test('quality and stream labels use DUB flag, SUB text and resolution', async ()
   assert.equal(out[0].title, 'Episodio 1 · Server');
   assert.equal(out[1].name, 'AnimeSaturn - SUB - 1080p');
   assert.equal(out[0]._meta, undefined);
+});
+
+test('finalizeStreams orders 1080p before Auto before 720p', async () => {
+  const streams = [
+    makeStream({ url: 'https://cdn.test/720.mp4', quality: '720p', provider: 'Test', audio: 'SUB' }),
+    makeStream({ url: 'https://cdn.test/auto.mp4', quality: 'Auto', provider: 'Test', audio: 'SUB' }),
+    makeStream({ url: 'https://cdn.test/1080.mp4', quality: '1080p', provider: 'Test', audio: 'SUB' }),
+    makeStream({ url: 'https://cdn.test/2160.mp4', quality: '2160p', provider: 'Test', audio: 'SUB' }),
+  ];
+  const out = await finalizeStreams(streams);
+  assert.deepEqual(out.map((stream) => stream.quality), ['2160p', '1080p', 'Auto', '720p']);
+});
+
+test('resolveMedia survives missing series coordinates and non-TMDB anime ids', async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.TMDB_API_KEY = 'test-key';
+  clearTmdbCache();
+  try {
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.startsWith('https://api.themoviedb.org/3/tv/777')) {
+        return new Response(JSON.stringify({
+          id: 777,
+          name: 'Test Series',
+          original_name: 'Test Series',
+          first_air_date: '2020-01-01',
+          seasons: [{ season_number: 1, episode_count: 12 }, { season_number: 2, episode_count: 10 }],
+          external_ids: {},
+          alternative_titles: { results: [] },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (target.startsWith('https://kitsu.io/api/edge/anime/43933')) {
+        return new Response(JSON.stringify({
+          data: {
+            id: '43933',
+            attributes: {
+              canonicalTitle: "Vivy -Fluorite Eye's Song-",
+              titles: { en: "Vivy: Fluorite Eye's Song", en_jp: "Vivy: Fluorite Eye's Song", ja_jp: 'Vivy' },
+              abbreviatedTitles: ['Vivy'],
+              startDate: '2021-04-03',
+            },
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (target === 'https://graphql.anilist.co') {
+        return new Response(JSON.stringify({
+          data: { Media: { title: { romaji: 'Cowboy Bebop', english: 'Cowboy Bebop', native: 'Cowboy Bebop' }, startDate: { year: 1998 } } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error('unexpected URL ' + target);
+    };
+
+    const missing = await resolveMedia('777', 'series', null, null);
+    assert.equal(missing.season, 1);
+    assert.equal(missing.episode, 1);
+    assert.equal(missing.absoluteEpisode, 1);
+
+    const absolute = await resolveMedia('777', 'series', null, 14);
+    assert.equal(absolute.season, 1);
+    assert.equal(absolute.episode, 14);
+    assert.equal(absolute.absoluteEpisode, 14);
+
+    const seasonTwo = await resolveMedia('777', 'tv', 2, 3);
+    assert.equal(seasonTwo.absoluteEpisode, 15);
+
+    const kitsu = await resolveMedia('kitsu:43933', 'series', null, 5);
+    assert.equal(kitsu.type, 'tv');
+    assert.equal(kitsu.title, "Vivy -Fluorite Eye's Song-");
+    assert.equal(kitsu.year, 2021);
+    assert.equal(kitsu.episode, 5);
+    assert.equal(kitsu.absoluteEpisode, 5);
+    assert.ok(kitsu.titles.includes('Vivy'));
+
+    const anilist = await resolveMedia('anilist:1', 'tv', null, 3);
+    assert.equal(anilist.title, 'Cowboy Bebop');
+    assert.equal(anilist.year, 1998);
+    assert.equal(anilist.episode, 3);
+    assert.equal(anilist.absoluteEpisode, 3);
+  } finally {
+    globalThis.fetch = previousFetch;
+    clearTmdbCache();
+  }
 });
 
 test('request works without timer globals and reads get-only headers', async () => {
