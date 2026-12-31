@@ -1,7 +1,7 @@
 {
-  "name": "ItaliaInStreaming Local",
+  "name": "Italian Streams",
   "version": "1.0.0",
-  "description": "Local Nuvio ports of the ItaliaInStreaming on-demand providers.",
+  "description": "Stream italiane per Nuvio.",
   "scrapers": [
     {
       "id": "altadefinizione",
@@ -87,7 +87,7 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/cb01.js",
       "enabled": true,
-      "limited": true,
+      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -100,7 +100,7 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/guardaplay.js",
       "enabled": true,
-      "limited": true,
+      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -113,7 +113,7 @@
       "supportedTypes": ["tv"],
       "filename": "providers/guardaserie.js",
       "enabled": true,
-      "limited": true,
+      "limited": false,
       "formats": ["m3u8"],
       "contentLanguage": ["it"]
     },
@@ -125,8 +125,8 @@
       "author": "Local conversion",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/onlineserietv.js",
-      "enabled": false,
-      "limited": true,
+      "enabled": true,
+      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -139,7 +139,7 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/streamingcommunity.js",
       "enabled": true,
-      "limited": true,
+      "limited": false,
       "formats": ["m3u8"],
       "contentLanguage": ["it"]
     }
