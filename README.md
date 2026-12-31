@@ -1,5 +1,3 @@
-# Personal Use.
-
 Nuvio manifest URL:
 
 ```text
