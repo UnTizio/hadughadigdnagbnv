@@ -143,6 +143,32 @@
       "contentLanguage": ["it"]
     },
     {
+      "id": "ilgeniodellostreaming",
+      "name": "IlGenioDelloStreaming",
+      "description": "Film e serie TV da IlGenioDelloStreaming",
+      "version": "1.0.0",
+      "author": "Local conversion",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/ilgeniodellostreaming.js",
+      "enabled": true,
+      "limited": false,
+      "formats": ["m3u8", "mp4"],
+      "contentLanguage": ["it"]
+    },
+    {
+      "id": "videasy",
+      "name": "VideoEasy",
+      "description": "Film e serie TV in italiano da VideoEasy",
+      "version": "1.0.0",
+      "author": "Local conversion",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/videasy.js",
+      "enabled": true,
+      "limited": false,
+      "formats": ["m3u8", "mp4"],
+      "contentLanguage": ["it"]
+    },
+    {
       "id": "vixsrc",
       "name": "VixSrc",
       "description": "Film e serie TV in italiano da VixSrc",

@@ -169,7 +169,7 @@ test('manifest lists every source provider with a built bundle', async () => {
   const ids = manifest.scrapers.map((s) => s.id).sort();
   assert.deepEqual(ids, [
     'altadefinizione', 'animemars', 'animesaturn', 'animeunion', 'animeunity', 'animeworld', 'arte',
-    'cb01', 'guardaplay', 'guardaserie', 'onlineserietv', 'streamingcommunity', 'vixsrc',
+    'cb01', 'guardaplay', 'guardaserie', 'ilgeniodellostreaming', 'onlineserietv', 'streamingcommunity', 'videasy', 'vixsrc',
   ]);
   for (const entry of manifest.scrapers) {
     assert.match(entry.filename, /^providers\/[a-z0-9]+\.js$/);

@@ -54,7 +54,7 @@ export async function resolveMedia(tmdbId, mediaType, season, episode) {
   const id = toInt(tmdbId);
   if (!id) throw new HttpError('Invalid TMDB id', 0, API);
   const type = /tv|series|show/i.test(String(mediaType || '')) ? 'tv' : 'movie';
-  const append = 'alternative_titles,translations';
+  const append = 'alternative_titles,external_ids';
   const detail = await tmdb(`/${type}/${id}`, { append_to_response: append });
   const seasonNumber = toInt(season, 0);
   const episodeNumber = toInt(episode, 0);
@@ -67,6 +67,7 @@ export async function resolveMedia(tmdbId, mediaType, season, episode) {
     titles: collectTitles(detail, type),
     year: toInt(String(detail.release_date || detail.first_air_date || '').slice(0, 4), 0),
     originalLanguage: detail.original_language || '',
+    imdbId: detail.external_ids?.imdb_id || '',
     overview: detail.overview || '',
     season: seasonNumber,
     episode: episodeNumber,
