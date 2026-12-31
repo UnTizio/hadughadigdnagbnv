@@ -1,7 +1,3 @@
-export function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export function uniq(values) {
   return [...new Set(values.filter((value) => value !== undefined && value !== null && value !== ''))];
 }

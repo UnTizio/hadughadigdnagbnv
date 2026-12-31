@@ -6,6 +6,7 @@ import { parseUpCaptcha } from '../src/providers/onlineserietv.js';
 import { pickBestMatch, parseEpisodeNumber } from '../src/core/match.js';
 import { makeStream, cleanStreams } from '../src/core/stream.js';
 import { unpackJs, decodeJsEscapes } from '../src/core/util.js';
+import { request } from '../src/core/http.js';
 
 test('parseVixEmbed reads masterPlaylist and canPlayFHD', () => {
   const script = `window.streams = [{"name":"Server1"}]; window.masterPlaylist = { params: { 'token': 'abc123', 'expires': '1803862509', 'asn': '', }, url: 'https://vixcloud.cc/playlist/231534', } window.canPlayFHD = true`;
@@ -53,6 +54,42 @@ test('makeStream and cleanStreams normalize and dedupe', () => {
   assert.ok(a.headers['User-Agent']);
   assert.equal(cleanStreams([a, b]).length, 1);
   assert.equal(makeStream({ url: 'ftp://bad' }), null);
+});
+
+test('request works without timer globals and reads get-only headers', async () => {
+  const previous = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    fetch: globalThis.fetch,
+  };
+  try {
+    globalThis.setTimeout = undefined;
+    globalThis.clearTimeout = undefined;
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name) => ({
+          'content-type': 'application/json',
+          location: '/next',
+          'set-cookie': 'a=1; Path=/',
+        })[String(name).toLowerCase()] || null,
+      },
+      text: async () => '{"ok":true}',
+    });
+    const res = await request('https://example.test/data', { timeout: 50 });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data, { ok: true });
+    assert.deepEqual(res.headers, {
+      location: '/next',
+      'set-cookie': 'a=1; Path=/',
+      'content-type': 'application/json',
+    });
+  } finally {
+    globalThis.setTimeout = previous.setTimeout;
+    globalThis.clearTimeout = previous.clearTimeout;
+    globalThis.fetch = previous.fetch;
+  }
 });
 
 test('manifest lists every source provider with a built bundle', async () => {

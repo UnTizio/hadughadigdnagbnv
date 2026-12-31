@@ -70,6 +70,13 @@ function copyHeaders(headers2) {
     });
     return out;
   }
+  if (typeof headers2.get === "function") {
+    for (const name of ["location", "set-cookie", "content-type", "content-disposition"]) {
+      const value = headerValue(headers2, name);
+      if (value) out[name] = value;
+    }
+    return out;
+  }
   for (const key of Object.keys(headers2)) out[String(key).toLowerCase()] = String(headers2[key]);
   return out;
 }
@@ -86,6 +93,7 @@ function hasHeader(headers2, name) {
   return Object.keys(headers2).some((key) => key.toLowerCase() === lower);
 }
 function withTimeout(promise, ms, url) {
+  if (typeof setTimeout !== "function" || typeof clearTimeout !== "function") return promise;
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new HttpError(`Timeout after ${ms}ms: ${url}`, 0, url)), ms);
