@@ -35,6 +35,8 @@ for (const name of entries.sort()) {
     format: 'cjs',
     platform: 'neutral',
     target: ['es2018'],
+    minifySyntax: true,
+    minifyWhitespace: true,
     external,
     legalComments: 'none',
     logLevel: 'warning',

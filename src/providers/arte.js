@@ -89,16 +89,19 @@ async function searchArte(query, lang) {
 async function findItem(media, mediaType, lang) {
   const queries = buildSearchQueries(media, { limit: 8 });
   const seen = new Map();
-  for (const query of queries) {
-    try {
-      const items = await searchArte(query, lang);
-      for (const item of items) {
-        const key = playerIdOf(item) || item.url;
-        if (key && !seen.has(key)) seen.set(key, item);
-      }
-    } catch (err) {
-      console.warn(`[Arte] search "${query}" failed: ${err.message}`);
+  const addItems = (items) => {
+    for (const item of items) {
+      const key = playerIdOf(item) || item.url;
+      if (key && !seen.has(key)) seen.set(key, item);
     }
+  };
+  for (let start = 0; start < queries.length; start += 3) {
+    const batch = queries.slice(start, start + 3);
+    const results = await Promise.all(batch.map((query) => searchArte(query, lang).catch((err) => {
+      console.warn(`[Arte] search "${query}" failed: ${err.message}`);
+      return [];
+    })));
+    for (const items of results) addItems(items);
     const all = [...seen.values()];
     if (mediaType === 'tv') {
       const bestCollection = rankMatches(media, all.filter(isCollection), itemInfo)[0];

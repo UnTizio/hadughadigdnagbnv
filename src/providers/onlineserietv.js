@@ -3,6 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
+import { extractEmbed } from '../core/extractors/index.js';
 import { toInt, uniq, unpackJs, mapLimit } from '../core/util.js';
 
 const SITE = 'https://onlineserietv.lol';
@@ -222,17 +223,17 @@ async function maxstreamPlayerUrl(uprotsUrl) {
 }
 
 async function maxstreamM3u8(playerUrl) {
-  const res = await get(playerUrl, { headers: { 'User-Agent': UP_UA, Referer: 'https://maxstream.video/' }, timeout: 35000 });
-  let text = res.text || '';
-  if (!text) return '';
-  for (const match of text.matchAll(EVAL_RE)) {
-    const unpacked = unpackJs(match[0]);
-    if (unpacked && unpacked !== match[0]) text += `\n${unpacked}`;
+  try {
+    const resolved = await extractEmbed(playerUrl, {
+      headers: { 'User-Agent': UP_UA, Referer: 'https://maxstream.video/' },
+      referer: 'https://maxstream.video/',
+      timeout: 35000,
+    });
+    return resolved?.url && resolved.type === 'hls' ? resolved.url : '';
+  } catch (err) {
+    console.warn('[OnlineSerieTV] maxstream extract failed:', err.message);
+    return '';
   }
-  const src = text.match(/src\s*:\s*["'](https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)["']/i);
-  if (src) return src[1];
-  const any = text.match(/["'](https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)["']/i);
-  return any ? any[1] : '';
 }
 
 async function cachedPlayer(key) {

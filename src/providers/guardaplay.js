@@ -3,6 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, normalizeTitle, rankMatches } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
+import { extractEmbed } from '../core/extractors/index.js';
 import { toInt, uniq, unpackJs, decodeJsEscapes, decodeBase64, mapLimit } from '../core/util.js';
 import { extractVixSrc } from '../core/extractors/vixsrc.js';
 
@@ -356,6 +357,26 @@ async function resolveEmbed(embed, pageUrl) {
       console.warn('[GuardaPlay] vixsrc failed:', err.message);
       return [];
     }
+  }
+  try {
+    const resolved = await extractEmbed(target, {
+      headers: headers({ Referer: pageUrl }),
+      referer: target,
+      timeout: 15000,
+    });
+    if (resolved?.url) {
+      const stream = makeStream({
+        url: resolved.url,
+        name: 'GuardaPlay',
+        title: resolved.extractor === 'embed' ? 'Server' : resolved.extractor,
+        quality: 'Auto',
+        type: resolved.type,
+        headers: resolved.headers,
+      });
+      if (stream) return [stream];
+    }
+  } catch (err) {
+    console.warn('[GuardaPlay] embed extractor failed:', target, err.message);
   }
   return extractGeneric(target, embed.url);
 }

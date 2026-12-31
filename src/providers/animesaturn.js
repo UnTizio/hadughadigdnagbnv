@@ -3,7 +3,8 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, decodeBase64 } from '../core/util.js';
+import { extractJwPlayerPlaylist } from '../core/extractors/index.js';
+import { toInt, uniq } from '../core/util.js';
 
 const SITE = 'https://www.animesaturn.net';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0';
@@ -91,24 +92,14 @@ function parseEpisodes(html) {
   return episodes.sort((a, b) => a.number - b.number);
 }
 
-function xorDecode(encoded, key) {
-  const raw = decodeBase64(encoded);
-  let out = '';
-  for (let i = 0; i < raw.length; i++) out += String.fromCharCode(raw.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-  return out;
-}
-
 async function resolveSaturnEmbed(embedUrl) {
-  const target = new URL(embedUrl);
-  const idMatch = target.pathname.match(/\/embed\/(\d+)/);
-  const token = target.searchParams.get('token') || '';
-  const expires = target.searchParams.get('expires') || '';
-  if (!idMatch || !token) throw new Error('AnimeSaturn: unsupported embed URL');
-  const playlistUrl = `${target.origin}/embed/${idMatch[1]}/playlist?token=${encodeURIComponent(token)}&expires=${encodeURIComponent(expires)}`;
-  const data = await getJson(playlistUrl, { headers: headers({ Referer: embedUrl, Accept: '*/*' }) });
-  const encoded = data?.d || '';
-  if (!encoded) throw new Error('AnimeSaturn: empty playlist response');
-  return xorDecode(encoded, token);
+  const resolved = await extractJwPlayerPlaylist(embedUrl, {
+    headers: headers({ Referer: embedUrl, Accept: '*/*' }),
+    referer: 'https://play.saturncdn.net/',
+    timeout: 15000,
+  });
+  if (!resolved?.url) throw new Error('AnimeSaturn: empty playlist response');
+  return resolved.url;
 }
 
 async function resolveEpisode(episodeUrl, episodeTitle) {

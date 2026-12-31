@@ -3,6 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
+import { extractEmbed } from '../core/extractors/index.js';
 import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
 
 const SITES = {
@@ -160,6 +161,22 @@ async function extractGenericEmbed(url) {
 async function resolveMirror(url) {
   const streams = [];
   try {
+    const generic = await extractEmbed(url, {
+      headers: headers({ Referer: url }),
+      referer: url,
+      timeout: 15000,
+    });
+    if (generic?.url) {
+      const stream = makeStream({
+        url: generic.url,
+        name: 'AltaDefinizione',
+        title: generic.extractor === 'embed' ? 'Server' : generic.extractor,
+        quality: 'Auto',
+        type: generic.type,
+        headers: generic.headers,
+      });
+      if (stream) return [stream];
+    }
     if (/dropload\./i.test(url)) {
       const videoUrl = await extractDropload(url);
       if (videoUrl) {

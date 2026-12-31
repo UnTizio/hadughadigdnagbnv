@@ -3,7 +3,8 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, seasonFromTitle } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
+import { extractEmbed } from '../core/extractors/index.js';
+import { toInt, uniq, mapLimit } from '../core/util.js';
 
 const SITE_CANDIDATES = [
   'https://cb01official.uno',
@@ -218,67 +219,29 @@ async function resolveEpisodeLink(link, episode) {
   return link;
 }
 
-async function extractMaxStream(url) {
-  const html = await getText(url, { headers: headers({ Referer: 'https://maxstream.video/' }) });
-  const unpacked = decodeJsEscapes(unpackJs(html));
-  const text = `${html}\n${unpacked}`;
-  const src = (text.match(/src\s*:\s*["']([^"']+)["']/) || [])[1] || '';
-  const m3u8 = src && /\.m3u8/i.test(src)
-    ? src
-    : (text.match(/https?:\/\/[^"'\s<>\\]+?\.m3u8[^"'\s<>\\]*/i) || [])[0] || '';
-  return m3u8;
-}
-
-async function extractMixDrop(url) {
-  const html = await getText(url, { headers: headers({ Referer: 'https://mixdrop.top/' }) });
-  const unpacked = decodeJsEscapes(unpackJs(html));
-  const text = `${html}\n${unpacked}`;
-  const patterns = [
-    /MDCore\.wurl\s*=\s*["']([^"']+)["']/i,
-    /\bwurl\s*:\s*["']([^"']+)["']/i,
-    /\bfile\s*:\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/i,
-  ];
-  for (const re of patterns) {
-    const match = text.match(re);
-    if (match && /^https?:\/\//i.test(match[1])) return match[1];
-  }
-  const direct = text.match(/https?:\/\/[^"'\s<>\\]+?\.(?:mp4|m3u8)[^"'\s<>\\]*/i);
-  return direct ? direct[0] : '';
-}
-
 async function resolveFinalLink(url, episode) {
   if (!/^https?:\/\//i.test(url)) return [];
-  const streams = [];
   try {
-    if (/maxstream/i.test(url)) {
-      const m3u8 = await extractMaxStream(url);
-      if (m3u8) {
-        streams.push(makeStream({
-          url: m3u8,
-          name: 'CB01',
-          title: 'MaxStream',
-          quality: 'Auto',
-          type: 'hls',
-          headers: headers({ Referer: 'https://maxstream.video/' }),
-        }));
-      }
-    } else if (/mixdrop|m1xdrop/i.test(url)) {
-      const videoUrl = await extractMixDrop(url);
-      if (videoUrl) {
-        streams.push(makeStream({
-          url: videoUrl,
-          name: 'CB01',
-          title: 'MixDrop',
-          quality: 'Auto',
-          type: /\.m3u8/i.test(videoUrl) ? 'hls' : 'mp4',
-          headers: headers({ Referer: 'https://mixdrop.top/' }),
-        }));
-      }
-    }
+    const referer = /maxstream/i.test(url) ? 'https://maxstream.video/' : (/mixdrop|m1xdrop/i.test(url) ? 'https://mixdrop.top/' : url);
+    const resolved = await extractEmbed(url, {
+      headers: headers({ Referer: referer }),
+      referer,
+      timeout: 15000,
+    });
+    if (!resolved?.url) return [];
+    const stream = makeStream({
+      url: resolved.url,
+      name: 'CB01',
+      title: resolved.extractor === 'embed' ? 'Server' : resolved.extractor,
+      quality: 'Auto',
+      type: resolved.type,
+      headers: resolved.headers || headers({ Referer: referer }),
+    });
+    return stream ? [stream] : [];
   } catch (err) {
     console.warn('[CB01] extractor failed:', url, err.message);
+    return [];
   }
-  return streams.filter(Boolean);
 }
 
 export async function getStreams(tmdbId, mediaType, season, episode) {
@@ -353,8 +316,8 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       });
       links = resolved.filter(Boolean);
     }
-    const filtered = links.filter((l) => /uprot|stayonline|maxstream|mixdrop|m1xdrop/i.test(l));
-    const chosen = filtered.length > 2 ? filtered.slice(0, 2) : filtered;
+    const filtered = uniq(links.filter((link) => /^https?:\/\//i.test(link)));
+    const chosen = filtered.length > 4 ? filtered.slice(0, 4) : filtered;
     const resolvedStreams = await mapLimit(chosen, 3, (link) => resolveFinalLink(link, wantedEpisode));
     for (const streams of resolvedStreams) if (streams?.length) results.push(...streams);
     return finalizeStreams(results, { provider: 'CB01', audio: 'ITA', episodeTitle });

@@ -2,7 +2,8 @@ import { getJson, getText, withQuery, absoluteUrl } from '../core/http.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
-import { toInt, uniq, decodeBase64, mapLimit } from '../core/util.js';
+import { extractEmbed, extractJwPlayerPlaylist } from '../core/extractors/index.js';
+import { toInt, uniq, mapLimit } from '../core/util.js';
 
 const SITE = 'https://www.animemars.org';
 const PLAYER = 'https://play.marscdn.org';
@@ -65,37 +66,25 @@ function parseEpisodes(html, slug) {
   return [...episodes.values()].sort((left, right) => left.number - right.number);
 }
 
-function xorBase64(encoded, key) {
-  const raw = decodeBase64(encoded);
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    out += String.fromCharCode(raw.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-  }
-  return out;
-}
-
 async function resolveVideo(videoUrl, pageUrl) {
   if (/\.(?:m3u8|mp4|webm)(\?|$)/i.test(videoUrl)) {
     return {
       url: videoUrl,
+      type: /\.m3u8(\?|$)/i.test(videoUrl) ? 'hls' : 'mp4',
       headers: headers({ Referer: pageUrl, Accept: '*/*' }),
     };
   }
-  const target = String(videoUrl).match(/^https?:\/\/([^/]+)\/embed\/(\d+)\?([^#]*)/i);
-  if (!target || !/^play\.marscdn\.org$/i.test(target[1])) return null;
-  const id = target[2];
-  const query = target[3];
-  const token = (query.match(/(?:^|&)token=([^&]+)/) || [])[1] || '';
-  const expires = (query.match(/(?:^|&)expires=([^&]+)/) || [])[1] || '';
-  if (!token || !expires) return null;
-  const playlistUrl = `${PLAYER}/embed/${id}/playlist?token=${encodeURIComponent(token)}&expires=${encodeURIComponent(expires)}`;
-  const data = await getJson(playlistUrl, { headers: headers({ Referer: videoUrl, Accept: '*/*' }) });
-  const decoded = data?.d ? xorBase64(data.d, token) : '';
-  if (!/^https?:\/\//i.test(decoded)) return null;
-  return {
-    url: decoded,
-    headers: headers({ Referer: PLAYER + '/', Origin: PLAYER, Accept: '*/*' }),
-  };
+  const platform = await extractJwPlayerPlaylist(videoUrl, {
+    headers: headers({ Referer: videoUrl, Accept: '*/*' }),
+    referer: PLAYER + '/',
+    timeout: 15000,
+  });
+  if (platform?.url) return platform;
+  return extractEmbed(videoUrl, {
+    headers: headers({ Referer: pageUrl }),
+    referer: pageUrl,
+    timeout: 15000,
+  });
 }
 
 async function resolveEpisode(watchUrl, slug, number, audio, episodeTitle) {
@@ -116,7 +105,7 @@ async function resolveEpisode(watchUrl, slug, number, audio, episodeTitle) {
         name: 'AnimeMars',
         title: 'AnimeMars',
         quality: 'Auto',
-        type: /\.m3u8(\?|$)/i.test(resolved.url) ? 'hls' : 'mp4',
+        type: resolved.type || (/\.m3u8(\?|$)/i.test(resolved.url) ? 'hls' : 'mp4'),
         provider: 'AnimeMars',
         audio,
         episodeTitle,

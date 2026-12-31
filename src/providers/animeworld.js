@@ -3,6 +3,7 @@ import { parseHtml, cleanText } from '../core/html.js';
 import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
+import { extractEmbed } from '../core/extractors/index.js';
 import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
 
 const SITE = 'https://www.animeworld.ac';
@@ -95,8 +96,17 @@ async function resolveGrabber(grabber, referer, context = {}) {
     const stream = directStream(grabber, headers, context);
     return stream ? [stream] : [];
   }
-  // External embed (e.g. listeamed): try unpacking the player page for a direct source.
+  // External embed (e.g. listeamed): try the shared embed extractors first.
   try {
+    const resolved = await extractEmbed(grabber, {
+      headers: baseHeaders({ Referer: referer }),
+      referer,
+      timeout: 15000,
+    });
+    if (resolved?.url) {
+      const stream = directStream(resolved.url, resolved.headers || baseHeaders({ Referer: grabber }), context);
+      if (stream) return [stream];
+    }
     const html = await getText(grabber, { headers: baseHeaders({ Referer: referer }) });
     const unpacked = decodeJsEscapes(unpackJs(html));
     const found = uniq([

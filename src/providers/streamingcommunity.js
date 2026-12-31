@@ -64,18 +64,20 @@ async function openSiteAt(root) {
   const jar = new CookieJar();
   const main = root + LANG;
   try {
-    const archive = await get(main + '/archive', { jar, timeout: 12000, headers: { 'User-Agent': UA } });
-    const page = archive.ok ? parseInertia(archive.text) : null;
+    const [archive, csrf] = await Promise.all([
+      get(main + '/archive', { jar, timeout: 12000, headers: { 'User-Agent': UA } }).catch(() => null),
+      get(root + 'sanctum/csrf-cookie', {
+        jar,
+        timeout: 10000,
+        headers: { 'User-Agent': UA, Referer: main + '/', 'X-Requested-With': 'XMLHttpRequest' },
+      }).catch(() => null),
+    ]);
+    const page = archive?.ok ? parseInertia(archive.text) : null;
     if (!page || !page.version) return null;
     const originMatch = String(archive.url || main).match(/^https?:\/\/[^/]+/i);
     const finalRoot = originMatch ? `${originMatch[0]}/` : root;
     const finalMain = finalRoot + LANG;
-    const csrf = await get(finalRoot + 'sanctum/csrf-cookie', {
-      jar,
-      timeout: 10000,
-      headers: { 'User-Agent': UA, Referer: finalMain + '/', 'X-Requested-With': 'XMLHttpRequest' },
-    });
-    if (!csrf.ok && !jar.cookies.size) return null;
+    if (!csrf?.ok && !jar.cookies.size) return null;
     const xsrf = jar.cookies.get('XSRF-TOKEN') ? decodeURIComponent(jar.cookies.get('XSRF-TOKEN')) : '';
     return { root: finalRoot, main: finalMain, jar, version: page.version, xsrf };
   } catch (err) {

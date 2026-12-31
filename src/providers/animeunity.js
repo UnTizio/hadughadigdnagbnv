@@ -34,16 +34,19 @@ async function findAnimeCandidates(media) {
 }
 
 async function loadEpisodes(animeId) {
-  const episodes = [];
-  let start = 1;
-  for (let guard = 0; guard < 20; guard++) {
-    const page = await getJson(`${SITE}/api/anime/${animeId}/episodes?start=${start}`, { headers: headers() });
-    const batch = Array.isArray(page?.episodes) ? page.episodes : [];
-    if (!batch.length) break;
-    episodes.push(...batch);
-    const step = toInt(page?.tab_size, 0) || 120;
-    start += step;
-    if (start > toInt(page?.total, 0)) break;
+  const first = await getJson(`${SITE}/api/anime/${animeId}/episodes?start=1`, { headers: headers() });
+  const firstBatch = Array.isArray(first?.episodes) ? first.episodes : [];
+  if (!firstBatch.length) return [];
+  const episodes = [...firstBatch];
+  const step = toInt(first?.tab_size, 0) || 120;
+  const total = toInt(first?.total, 0) || firstBatch.length;
+  const starts = [];
+  for (let start = 1 + step; start <= total && starts.length < 19; start += step) starts.push(start);
+  if (starts.length) {
+    const pages = await mapLimit(starts, 4, (start) => getJson(`${SITE}/api/anime/${animeId}/episodes?start=${start}`, { headers: headers() }).catch(() => null));
+    for (const page of pages) {
+      if (Array.isArray(page?.episodes) && page.episodes.length) episodes.push(...page.episodes);
+    }
   }
   const seen = new Set();
   return episodes.filter((ep) => (seen.has(ep.id) ? false : (seen.add(ep.id), true)));
