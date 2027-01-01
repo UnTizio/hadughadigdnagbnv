@@ -162,9 +162,10 @@ export function titleScore(wanted, candidate) {
       }
       const shorter = x.length <= y.length ? x : y;
       const longer = x.length <= y.length ? y : x;
-      if (shorter.length >= 4 && longer.includes(shorter)) {
-        const ratio = shorter.length / longer.length;
-        best = Math.max(best, 0.68 + 0.28 * ratio);
+      const ratio = shorter.length / longer.length;
+      const wholeWords = shorter.length >= 4 && ` ${longer} `.includes(` ${shorter} `);
+      if (wholeWords && ratio >= 0.5) {
+        best = Math.max(best, 0.66 + 0.28 * ratio);
       }
       best = Math.max(best, tokenScore(x, y) * 0.86, bigramScore(x, y) * 0.72);
     }
@@ -200,7 +201,7 @@ function seasonCompatibility(media, meta, candidateTitles) {
 
 /** Rank all plausible matches, best first. info(item) returns { titles, year, season? }. */
 export function rankMatches(media, items, info, options = {}) {
-  const minTitle = options.minTitle ?? 0.58;
+  const minTitle = options.minTitle ?? 0.64;
   const minScore = options.minScore ?? 0.5;
   const wantedTitles = media.titles?.length ? media.titles : [media.title, media.originalTitle];
   const ranked = [];

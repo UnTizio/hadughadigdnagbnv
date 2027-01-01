@@ -3,6 +3,7 @@ import { extractVixCloud } from './vixcloud.js';
 import { extractVixSrc } from './vixsrc.js';
 import { extractMixDrop } from './mixdrop.js';
 import { extractStreamable } from './streamable.js';
+import { extractVidxGo } from './vidxgo.js';
 import { parseJwPlayerConfig, parseJwPlayerPlatform } from './jwplayer.js';
 import { parseVidstack } from './vidstack.js';
 import { bestMediaUrl, embedResult, mediaUrlsFromText, unwrapHtml } from './media.js';
@@ -11,6 +12,7 @@ export { extractJwPlayer, extractJwPlayerPlaylist } from './jwplayer.js';
 export { extractVidstack } from './vidstack.js';
 export { extractMixDrop } from './mixdrop.js';
 export { extractStreamable } from './streamable.js';
+export { extractVidxGo } from './vidxgo.js';
 export { extractVixCloud } from './vixcloud.js';
 export { extractVixSrc } from './vixsrc.js';
 
@@ -29,6 +31,7 @@ export async function extractEmbed(url, options = {}) {
     }
     if (/mixdrop|m1xdrop/i.test(target)) return await extractMixDrop(target, options);
     if (/streamable\.com/i.test(target)) return await extractStreamable(target, options);
+    if (/vidxgo\./i.test(target)) return await extractVidxGo(target, options);
 
     const html = await getText(target, {
       headers: { ...(options.headers || {}), Accept: 'text/html,application/xhtml+xml,*/*' },

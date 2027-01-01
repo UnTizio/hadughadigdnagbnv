@@ -34,7 +34,9 @@ export async function withMockTmdb(media, fn) {
     const base = {
       id: 1,
       overview: '',
-      original_language: 'en',
+      original_language: media.originalLanguage || 'en',
+      origin_country: media.originCountry || (media.originalLanguage === 'ja' ? ['JP'] : []),
+      genres: (media.genres || []).map((id) => ({ id })),
       alternative_titles: type === 'movie' ? { titles: [] } : { results: [] },
       translations: { translations: [] },
     };

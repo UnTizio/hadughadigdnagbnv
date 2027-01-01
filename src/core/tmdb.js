@@ -70,6 +70,9 @@ function externalMedia(source, data) {
     year: data.year || 0,
     imdbId: '',
     overview: '',
+    genreIds: [16],
+    originCountry: ['JP'],
+    isAnime: true,
   };
 }
 
@@ -160,13 +163,21 @@ export async function resolveMedia(tmdbId, mediaType, season, episode) {
     const id = toInt(parsed.id, 0);
     if (!id) throw new HttpError('Invalid TMDB id', 0, API);
     detail = await tmdb(`/${type}/${id}`, { append_to_response: 'alternative_titles,external_ids' });
+    const genreIds = (Array.isArray(detail.genres) ? detail.genres : [])
+      .map((genre) => toInt(genre?.id, 0))
+      .filter(Boolean);
+    const originCountry = Array.isArray(detail.origin_country) ? detail.origin_country : [];
+    const originalLanguage = detail.original_language || '';
     base = {
       id,
       title: detail.title || detail.name || '',
       originalTitle: detail.original_title || detail.original_name || '',
       titles: collectTitles(detail, type),
       year: toInt(String(detail.release_date || detail.first_air_date || '').slice(0, 4), 0),
-      originalLanguage: detail.original_language || '',
+      originalLanguage,
+      originCountry,
+      genreIds,
+      isAnime: genreIds.includes(16) && (originalLanguage === 'ja' || originCountry.includes('JP')),
       imdbId: detail.external_ids?.imdb_id || '',
       overview: detail.overview || '',
     };
@@ -205,6 +216,10 @@ export async function resolveMedia(tmdbId, mediaType, season, episode) {
   }
 
   return result;
+}
+
+export function isAnimeMedia(media) {
+  return Boolean(media?.isAnime);
 }
 
 export function tmdbTitle(media, preferred) {

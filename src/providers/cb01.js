@@ -4,14 +4,16 @@ import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates, seasonFromTitle } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
 import { extractEmbed } from '../core/extractors/index.js';
-import { toInt, uniq, mapLimit } from '../core/util.js';
+import { toInt, uniq, mapLimit, decodeBase64 } from '../core/util.js';
 
 const SITE_CANDIDATES = [
+  'https://cb01one.digital',
   'https://cb01official.uno',
   'https://cb01one.com',
   'https://cb01one.org',
   'https://cb01uno.today',
 ];
+const STAYONLINE = 'https://stayonline.pro';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0';
 
 function headers(extra = {}) {
@@ -25,7 +27,7 @@ async function probeRoot(root) {
     const res = await get(root + '/', { headers: headers() });
     const html = res.text || '';
     if (!res.ok || /Sito Illegale/i.test(html)) return '';
-    if (!/sequex-(?:one-columns|main-container)/i.test(html)) return '';
+    if (!/sequex-(?:one-columns|main-container)|class=["'][^"']*\bpost\b/i.test(html)) return '';
     const origin = String(res.url || root).match(/^https?:\/\/[^/]+/i);
     return origin ? origin[0] : root;
   } catch (err) {
@@ -61,14 +63,14 @@ function fixTitle(title, isMovie) {
   const raw = cleanText(title);
   if (isMovie) return raw.replace(/(\[HD\]\s*)*\(\d{4}\)\s*$/i, '').trim();
   return raw
-    .replace(/[-–]\s*Stagione\s*\d+/i, '')
-    .replace(/[-–]\s*ITA\b/i, '')
-    .replace(/[-–]\s*\d+\s*[x×]\s*\d*(?:\/\d*)*/i, '')
-    .replace(/[-–]\s*COMPLETA\b/i, '')
+    .replace(/[-–—]\s*Stagione\s*\d+/i, '')
+    .replace(/[-–—]\s*ITA\b/i, '')
+    .replace(/[-–—]\s*\d+\s*[x×]\s*\d*(?:\/\d*)*/i, '')
+    .replace(/[-–—]\s*COMPLETA\b/i, '')
     .trim();
 }
 
-function parsePosts(html) {
+export function parsePosts(html) {
   const $ = parseHtml(html);
   const posts = [];
   $('.sequex-one-columns .post').each((_, el) => {
@@ -100,12 +102,15 @@ async function findCandidates(root, media) {
   const searchFn = async (query) => {
     const base = isTv ? `${root}/serietv/` : `${root}/`;
     const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + '/' }) });
-    return parsePosts(html).map((post) => ({
-      title: fixTitle(post.title, !isTv),
-      rawTitle: post.title,
-      url: absoluteUrl(root + '/', post.permalink),
-      year: isTv ? 0 : toInt((String(post.title).match(/\((\d{4})\)/) || [])[1], 0),
-    }));
+    return parsePosts(html).map((post) => {
+      const permalink = absoluteUrl(root + '/', post.permalink);
+      return {
+        title: fixTitle(post.title, !isTv),
+        rawTitle: post.title,
+        url: permalink,
+        year: isTv ? 0 : toInt((String(post.title).match(/\((\d{4})\)/) || [])[1], 0),
+      };
+    });
   };
   const { candidates } = await findTitleCandidates(media, searchFn, (item) => ({
     titles: [item.title, item.rawTitle],
@@ -116,33 +121,122 @@ async function findCandidates(root, media) {
   return candidates;
 }
 
-function parseMovieLinks(html) {
-  const $ = parseHtml(html);
-  const links = [];
-  $('table.cbtable a').each((_, el) => {
-    const text = cleanText($(el).text());
-    const href = $(el).attr('href') || '';
-    if (/Maxstream|Mixdrop/i.test(text) && href) links.push(href);
-  });
-  if (links.length) return uniq(links).slice(-2);
-  return uniq($('table.cbtable a').map((_, el) => $(el).attr('href') || '').get().filter(Boolean)).slice(-4);
+function isStreamLink(text, href) {
+  return /mixdrop|maxstream/i.test(text) || /stayonline\.|uprot\.|mixdrop|m1xdrop/i.test(href);
 }
 
-function parseEpisodes(html) {
+export function parseMovieLinks(html) {
+  const $ = parseHtml(html);
+  const links = [];
+  const seen = new Set();
+  const add = (href, label) => {
+    if (!href || seen.has(href)) return;
+    if (/^#|^javascript:/i.test(href) || /\.(?:zip|rar|torrent|mkv|avi)$/i.test(href)) return;
+    seen.add(href);
+    links.push({ url: href, label: label || '' });
+  };
+  $('table.tableinside a[href], table.cbtable a[href]').each((_, el) => {
+    const text = cleanText($(el).text());
+    const href = ($(el).attr('href') || '').trim();
+    if (links.length < 6 && isStreamLink(text, href)) add(href, text);
+  });
+  if (!links.length) {
+    $('table.tableinside a[href], table.cbtable a[href]').each((_, el) => {
+      const text = cleanText($(el).text());
+      const href = ($(el).attr('href') || '').trim();
+      if (/download|scarica/i.test(text) || /\.(?:zip|rar|torrent)$/i.test(href)) return;
+      if (links.length < 4 && /^https?:\/\//i.test(href)) add(href, text);
+    });
+  }
+  return links;
+}
+
+function parseSeasonHead(head, fallback) {
+  const range = String(head || '').match(/STAGIONE\s+(\d+)\s+(?:A|-|FINO\s+ALLA)\s+(\d+)/i);
+  if (range) return { start: toInt(range[1], fallback), end: toInt(range[2], toInt(range[1], fallback)) };
+  const single = String(head || '').match(/STAGIONE\s+(\d+)/i);
+  const n = single ? toInt(single[1], fallback) : 0;
+  return n ? { start: n, end: n } : { start: fallback, end: fallback };
+}
+
+function parseServerAnchors($, container) {
+  const servers = [];
+  $(container).find('a[href]').each((_, a) => {
+    const href = ($(a).attr('href') || '').trim();
+    if (!/^https?:\/\//i.test(href)) return;
+    if (/\.(?:zip|rar|torrent|mkv)$/i.test(href)) return;
+    const label = cleanText($(a).text());
+    servers.push({ url: href, label });
+  });
+  return servers;
+}
+
+export function parseEpisodes(html) {
   const $ = parseHtml(html);
   const episodes = [];
-  $('.sp-wrap').each((seasonIndex, dropdown) => {
-    const seasonName = cleanText($(dropdown).find('div.sp-head').first().text());
-    const seasonNumber = toInt((seasonName.match(/\d+/) || [])[0], seasonIndex + 1);
-    $(dropdown).find('div.sp-body strong p').each((index, p) => {
-      const epName = cleanText($(p).text()).split(/[–—]/)[0].trim();
-      const afterDash = cleanText($(p).text()).split(/[-–—]/).slice(1).join('-');
-      const episode = toInt((afterDash.match(/\d+/) || [])[0], 0) || toInt((epName.match(/\d+/) || [])[0], 0) || index + 1;
-      const links = $(p).find('a').map((_, a) => $(a).attr('href') || '').get().filter(Boolean);
-      if (links.length) episodes.push({ season: seasonNumber, episode, name: epName, links });
+  $('.sp-wrap').each((seasonIndex, wrap) => {
+    const head = cleanText($(wrap).find('.sp-head').first().text());
+    if (!head || /TUTTE LE STAGIONI/i.test(head)) return;
+    const range = parseSeasonHead(head, seasonIndex + 1);
+    const body = $(wrap).find('.sp-body').first();
+    body.find('p').each((_, p) => {
+      const text = cleanText($(p).text());
+      const match = text.match(/(\d+)\s*[x×]\s*(\d+)/);
+      if (!match) return;
+      const epSeason = toInt(match[1], range.start);
+      const episode = toInt(match[2], 0);
+      if (!episode) return;
+      const season = epSeason >= range.start && epSeason <= range.end ? epSeason : range.start;
+      const servers = parseServerAnchors($, p);
+      if (servers.length) episodes.push({ season, episode, name: `S${season}E${episode}`, servers });
+    });
+    body.find('a[href*="/msfld/"]').each((_, a) => {
+      const href = ($(a).attr('href') || '').trim();
+      if (href) episodes.push({ season: range.start, seasonEnd: range.end, folder: absoluteUrl('https://cb01one.digital/', href) });
     });
   });
   return episodes;
+}
+
+async function folderEpisodes(folder) {
+  const html = await getText(folder.url, { headers: headers() });
+  const $ = parseHtml(html);
+  const out = [];
+  let index = 0;
+  $('table tr').each((_, tr) => {
+    index++;
+    const fileName = cleanText($(tr).find('td').first().text());
+    const href = $(tr).find('a[href*="/msfi/"], a[href]').first().attr('href') || '';
+    if (!href) return;
+    const m = fileName.match(/S(\d{1,2})\s*E(\d{1,3})/i);
+    const season = m ? toInt(m[1], folder.season) : folder.season;
+    const episode = m ? toInt(m[2], index) : toInt((fileName.match(/(\d{1,4})/) || [])[1], index);
+    if (!episode) return;
+    out.push({
+      season,
+      episode,
+      name: fileName || `S${season}E${episode}`,
+      servers: [{ url: absoluteUrl(folder.url, href), label: 'Maxstream' }],
+    });
+  });
+  return out;
+}
+
+async function findEpisode(pageHtml, wantedSeason, wantedEpisode) {
+  const episodes = parseEpisodes(pageHtml);
+  let found = episodes.find((ep) => !ep.folder && ep.season === wantedSeason && ep.episode === wantedEpisode);
+  if (found) return found;
+  const folder = episodes.find((ep) => ep.folder
+    && wantedSeason >= ep.season && wantedSeason <= (ep.seasonEnd || ep.season));
+  if (!folder) return null;
+  try {
+    const list = await folderEpisodes(folder);
+    found = list.find((ep) => ep.season === wantedSeason && ep.episode === wantedEpisode);
+    return found || null;
+  } catch (err) {
+    console.warn('[CB01] episode folder failed:', folder.folder, err.message);
+    return null;
+  }
 }
 
 async function unshortenUprot(url) {
@@ -164,62 +258,111 @@ async function unshortenUprot(url) {
   return current;
 }
 
+function decodeUprotHtml(html) {
+  const text = String(html || '');
+  const base64 = (name) => {
+    const match = text.match(new RegExp(`${name}\\s*=\\s*atob\\(\\s*["']([^"']+)["']\\s*\\)`));
+    return match ? decodeBase64(match[1]) : '';
+  };
+  const base = base64('decodedBaseUrl');
+  const value = base64('decodedEncryptedVal');
+  return base && value ? base + value : '';
+}
+
+async function resolveUprot(url) {
+  if (!/^https?:\/\//i.test(url)) return '';
+  const candidates = [url];
+  if (/\/msf\//i.test(url)) candidates.push(url.replace(/\/msf\//i, '/mse/'));
+  for (const candidate of candidates) {
+    try {
+      const html = await getText(candidate, { headers: headers(), timeout: 12000 });
+      const decoded = decodeUprotHtml(html);
+      if (decoded) return decoded;
+    } catch (_) {
+      // try next candidate
+    }
+  }
+  return '';
+}
+
 async function bypassStayOnline(link) {
-  const pageHtml = await getText(link, { headers: headers() });
-  let linkId = link.split('/').filter(Boolean).pop() || '';
-  const idMatch = pageHtml.match(/var\s+linkId\s*=\s*["']([^"']+)["']/);
-  if (idMatch) linkId = idMatch[1];
-  const host = new URL(link).host;
-  const res = await postForm('https://stayonline.pro/ajax/linkView.php', { id: linkId, ref: '' }, {
-    headers: headers({
-      Origin: 'https://stayonline.pro',
-      Referer: link,
-      Host: host,
-      'X-Requested-With': 'XMLHttpRequest',
-      Accept: 'application/json, text/javascript, */*; q=0.01',
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-    }),
-  });
-  let data;
+  let linkId = (String(link).match(/\/l\/([A-Za-z0-9]+)/i) || [])[1] || String(link).split('/').filter(Boolean).pop() || '';
+  let pageHtml = '';
+  const postAjax = async (id) => {
+    const res = await postForm(`${STAYONLINE}/ajax/linkEmbedView.php`, { id, ref: '' }, {
+      headers: headers({
+        Origin: STAYONLINE,
+        Referer: link,
+        'X-Requested-With': 'XMLHttpRequest',
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      }),
+    });
+    try {
+      const data = JSON.parse(res.text);
+      if (data?.status === 'success' && data?.data?.value) return String(data.data.value);
+    } catch (_) {
+      // fall through
+    }
+    return '';
+  };
+  if (!linkId) {
+    try {
+      pageHtml = await getText(link, { headers: headers() });
+      const idMatch = pageHtml.match(/var\s+linkId\s*=\s*["']([^"']+)["']/);
+      if (idMatch) linkId = idMatch[1];
+    } catch (_) {
+      // no id available
+    }
+  }
+  if (!linkId) return '';
   try {
-    data = JSON.parse(res.text);
-  } catch (_) {
+    return await postAjax(linkId);
+  } catch (err) {
+    console.warn('[CB01] stayonline failed:', err.message);
     return '';
   }
-  if (data?.status !== 'success' || !data?.data?.value) return '';
-  let realUrl = String(data.data.value);
-  if (realUrl.includes('m1xdrop.net/f/')) {
-    const videoId = realUrl.split('/').filter(Boolean).pop();
-    realUrl = `https://mixdrop.top/e/${videoId}`;
-  }
-  return realUrl;
 }
 
-async function resolveEpisodeLink(link, episode) {
-  if (/uprot/i.test(link)) {
-    const finalUrl = await unshortenUprot(link);
-    if (/stayonline/i.test(finalUrl)) return bypassStayOnline(finalUrl);
-    if (/uprot/i.test(finalUrl)) {
-      // A uprot page can be a season pack with a table of episode links.
-      try {
-        const html = await getText(finalUrl, { headers: headers() });
-        const $ = parseHtml(html);
-        const rows = $('tr');
-        if (rows.length >= episode) {
-          const href = rows.eq(episode - 1).find('td').eq(1).find('a').attr('href') || '';
-          if (href) return href;
+async function resolveServer(server, episode) {
+  let target = server.url;
+  const label = String(server.label || '').toLowerCase();
+  if (/stayonline/i.test(target)) {
+    target = await bypassStayOnline(target);
+    if (!target) return '';
+    if (target.startsWith('/')) target = absoluteUrl(STAYONLINE + '/', target);
+  }
+  if (/uprot\.|stayonline\.|\/ms(?:fld|fi|f|e)\//i.test(target)) {
+    if (/stayonline\./i.test(target) && /\/(?:msfi|msf|mse)\//i.test(target)) {
+      const decoded = await resolveUprot(target);
+      if (decoded) target = decoded;
+    } else {
+      const before = target;
+      target = await resolveUprot(target);
+      if (!target) {
+        const finalUrl = await unshortenUprot(before);
+        if (/stayonline\./i.test(finalUrl)) {
+          const second = await bypassStayOnline(finalUrl);
+          target = second ? await resolveUprot(second) || second : '';
+        } else if (!/uprot\./i.test(finalUrl)) {
+          target = finalUrl;
         }
-      } catch (_) {
-        // fall through to the plain unshortened URL
       }
     }
-    return finalUrl;
   }
-  if (/stayonline/i.test(link)) return bypassStayOnline(link);
-  return link;
+  if (!target) return '';
+  if (/maxstream/i.test(target) && /\/ms[a-z]+\//i.test(target)) {
+    const decoded = await resolveUprot(target);
+    if (decoded) target = decoded;
+  }
+  if (/maxstream/i.test(target) && label.includes('mixdrop')) return '';
+  if (/stayonline\.|uprot\./i.test(target) && !/maxstream/i.test(target) && !/\/ms[a-z]+\//i.test(target)) return '';
+  return target;
 }
 
-async function resolveFinalLink(url, episode) {
+async function resolveFinalLink(server, episode) {
+  const url = typeof server === 'string' ? server : server.url;
+  const label = typeof server === 'string' ? '' : server.label;
   if (!/^https?:\/\//i.test(url)) return [];
   try {
     const referer = /maxstream/i.test(url) ? 'https://maxstream.video/' : (/mixdrop|m1xdrop/i.test(url) ? 'https://mixdrop.top/' : url);
@@ -232,7 +375,7 @@ async function resolveFinalLink(url, episode) {
     const stream = makeStream({
       url: resolved.url,
       name: 'CB01',
-      title: resolved.extractor === 'embed' ? 'Server' : resolved.extractor,
+      title: resolved.extractor === 'embed' ? (label || 'Server') : (label || resolved.extractor),
       quality: 'Auto',
       type: resolved.type,
       headers: resolved.headers || headers({ Referer: referer }),
@@ -267,8 +410,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       try {
         const pageHtml = await getText(item.url, { headers: headers({ Referer: root + '/' }) });
         if (media.type === 'tv') {
-          const episodes = parseEpisodes(pageHtml);
-          const found = episodes.find((ep) => ep.season === wantedSeason && ep.episode === wantedEpisode);
+          const found = await findEpisode(pageHtml, wantedSeason, wantedEpisode);
           if (!found) continue;
           html = pageHtml;
           target = found;
@@ -284,41 +426,24 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       console.warn(`[CB01] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
       return results;
     }
-    let links = [];
-    let episodeTitle = media.title;
-    if (media.type === 'tv') {
-      links = target.links;
-      episodeTitle = target.name || `S${wantedSeason}E${wantedEpisode}`;
-      const uprot = links.find((l) => /uprot/i.test(l));
-      if (uprot && links.length === 1) {
-        const resolved = await resolveEpisodeLink(uprot, wantedEpisode);
-        links = resolved ? [resolved] : links;
-      } else {
-        const resolved = await mapLimit(links, 4, async (link) => {
-          try {
-            return await resolveEpisodeLink(link, wantedEpisode);
-          } catch (err) {
-            console.warn('[CB01] link resolve failed:', err.message);
-            return '';
-          }
-        });
-        links = resolved.filter(Boolean);
+    const servers = media.type === 'tv' ? target.servers : parseMovieLinks(html);
+    const episodeTitle = media.type === 'tv' ? (target.name || `S${wantedSeason}E${wantedEpisode}`) : media.title;
+    const resolved = await mapLimit(servers, 4, async (server) => {
+      try {
+        const url = await resolveServer(server, wantedEpisode);
+        return url ? { url, label: server.label || '' } : null;
+      } catch (err) {
+        console.warn('[CB01] link resolve failed:', err.message);
+        return null;
       }
-    } else {
-      const raw = parseMovieLinks(html);
-      const resolved = await mapLimit(raw, 4, async (link) => {
-        try {
-          return await resolveEpisodeLink(link, 1);
-        } catch (err) {
-          console.warn('[CB01] link resolve failed:', err.message);
-          return '';
-        }
-      });
-      links = resolved.filter(Boolean);
-    }
-    const filtered = uniq(links.filter((link) => /^https?:\/\//i.test(link)));
-    const chosen = filtered.length > 4 ? filtered.slice(0, 4) : filtered;
-    const resolvedStreams = await mapLimit(chosen, 3, (link) => resolveFinalLink(link, wantedEpisode));
+    });
+    const seen = new Set();
+    const chosen = resolved.filter((item) => {
+      if (!item || !/^https?:\/\//i.test(item.url) || seen.has(item.url)) return false;
+      seen.add(item.url);
+      return true;
+    }).slice(0, 6);
+    const resolvedStreams = await mapLimit(chosen, 3, (item) => resolveFinalLink(item, wantedEpisode));
     for (const streams of resolvedStreams) if (streams?.length) results.push(...streams);
     return finalizeStreams(results, { provider: 'CB01', audio: 'ITA', episodeTitle });
   } catch (err) {

@@ -1,6 +1,6 @@
 import { getText, getJson, absoluteUrl, withQuery } from '../core/http.js';
 import { parseHtml, cleanText } from '../core/html.js';
-import { resolveMedia } from '../core/tmdb.js';
+import { resolveMedia, isAnimeMedia } from '../core/tmdb.js';
 import { findTitleCandidates, pickEpisodeFor } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
 import { extractJwPlayerPlaylist } from '../core/extractors/index.js';
@@ -183,6 +183,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
   const results = [];
   try {
     const media = await resolveMedia(tmdbId, mediaType, season, episode);
+    if (!isAnimeMedia(media)) return results;
     const candidates = await findAnimeCandidates(media);
     if (!candidates.length) {
       console.warn(`[AnimeSaturn] no match for "${media.title}"`);
