@@ -137,8 +137,10 @@ function qualityRank(quality) {
 export async function finalizeStreams(streams, context = {}) {
   const list = cleanStreams(streams);
   const cache = new Map();
+  const probeQuality = context.probeQuality !== false;
   const qualities = await Promise.all(list.map(async (stream) => {
     if (stream.quality && stream.quality !== 'Auto') return stream.quality;
+    if (!probeQuality) return stream.quality || 'Auto';
     let pending = cache.get(stream.url);
     if (!pending) {
       pending = resolveStreamQuality(stream, context);

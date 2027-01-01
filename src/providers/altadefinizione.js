@@ -4,11 +4,13 @@ import { resolveMedia } from '../core/tmdb.js';
 import { findTitleCandidates } from '../core/match.js';
 import { makeStream, finalizeStreams } from '../core/stream.js';
 import { extractEmbed } from '../core/extractors/index.js';
-import { toInt, uniq, unpackJs, decodeJsEscapes, mapLimit } from '../core/util.js';
+import { toInt } from '../core/util.js';
 
 const SITE_CANDIDATES = [
-  'https://altadefinizione-01.fun',
+  'https://gratis.altadefinizionex.garden',
+  'https://altadefinizionex.life',
   'https://altadefinizione.autos',
+  'https://altadefinizione-01.fun',
   'https://altadefinizione-01.stream',
 ];
 const VIDXGO = 'https://v.vidxgo.co';
@@ -26,10 +28,9 @@ let sitePromise = null;
 
 async function probeSite(root) {
   try {
-    const res = await get(root + '/', { headers: headers() });
+    const res = await get(root + '/', { headers: headers(), html: true });
     const html = res.text || '';
-    if (!res.ok || /Sito Illegale/i.test(html)) return '';
-    if (!/boxgrid|dle-content/i.test(html)) return '';
+    if (!res.ok || !/class=["'][^"']*\bmovie\b/i.test(html)) return '';
     const origin = String(res.url || root).match(/^https?:\/\/[^/]+/i);
     return origin ? origin[0] : root;
   } catch (err) {
@@ -66,42 +67,37 @@ function normalizeLink(link, base = '') {
   if (!raw) return '';
   if (raw.startsWith('//')) return `https:${raw}`;
   if (/^https?:\/\//i.test(raw)) return raw;
-  if (/^[\w.-]+\.[a-z]{2,}\//i.test(raw)) return `https://${raw}`;
   return base ? absoluteUrl(base, raw) : '';
 }
 
-export function parseSearchCards(html, site = 'https://altadefinizione-01.fun') {
+export function parseSearchCards(html, site = 'https://gratis.altadefinizionex.garden') {
   const $ = parseHtml(html);
   const out = [];
   const seen = new Set();
-  $('#dle-content .boxgrid.caption').each((_, el) => {
+  $('.movie[data-title][data-link]').each((_, el) => {
     const box = $(el);
-    const anchor = box.find('.cover.boxcaption h2 a, h3 a, .boxcaption h2 a').first();
-    const href = (anchor.attr('href') || box.find('a[href]').first().attr('href') || '').trim();
-    const rawTitle = cleanText(anchor.text() || box.find('img').attr('alt') || '');
+    const href = (box.attr('data-link') || '').trim();
+    const rawTitle = cleanText(box.attr('data-title') || '');
     if (!href || !rawTitle) return;
     const url = absoluteUrl(site + '/', href);
-    if (seen.has(url)) return;
+    if (!url || seen.has(url)) return;
     seen.add(url);
     const yearMatch = rawTitle.match(/\((\d{4})\)\s*$/);
-    const title = rawTitle.replace(/\s*\(\d{4}\)\s*$/, '').trim();
-    const isTv = box.find('.se_num').length > 0
-      || box.find(".ml-cat a[href*='/serie-tv/']").length > 0
-      || /\/serie-tv\//i.test(href);
-    out.push({ title, rawTitle, year: toInt(yearMatch?.[1], 0), url, isTv });
+    const title = rawTitle.replace(/\s*\(\d{4}\)\s*$/, '').trim() || rawTitle;
+    out.push({
+      title,
+      rawTitle,
+      year: toInt(box.attr('data-year'), 0) || toInt(yearMatch?.[1], 0),
+      url,
+      isTv: /\/serie-tv\//i.test(href),
+    });
   });
   return out;
 }
 
-async function searchSite(site, query) {
-  const url = withQuery(`${site}/index.php`, {
-    do: 'search',
-    subaction: 'search',
-    titleonly: 3,
-    full_search: 0,
-    story: query.trim(),
-  });
-  const html = await getText(url, { headers: headers({ Referer: site + '/' }) });
+export async function searchSite(site, query) {
+  const url = withQuery(`${site}/search`, { q: query.trim() });
+  const html = await getText(url, { headers: headers({ Referer: site + '/' }), html: true });
   return parseSearchCards(html, site);
 }
 
@@ -118,144 +114,47 @@ async function findTitle(media, site) {
   return (typed || candidates[0]).item;
 }
 
-function imdbIdFromPage($) {
+function playerUrl($, pageUrl = '') {
   let found = '';
-  $('script').each((_, script) => {
-    const match = ($(script).html() || '').match(/var\s+imdb\s*=\s*['"]tt(\d+)['"]/i);
-    if (!found && match) found = `tt${match[1]}`;
+  $('iframe[src*="v.vidxgo.co"]').each((_, el) => {
+    if (found) return;
+    const raw = $(el).attr('src') || '';
+    if (/[?&](?:content=trailer|player=false)(?:&|$)/i.test(raw)) return;
+    found = normalizeLink(raw, pageUrl);
   });
   return found;
 }
 
-export function parseGuardahdMirrors(html) {
+export function parseMoviePage(html, pageUrl = 'https://gratis.altadefinizionex.garden/') {
   const $ = parseHtml(html);
-  const out = [];
-  $('ul._player-mirrors li[data-link]').each((_, li) => {
-    const text = cleanText($(li).text());
-    if ($(li).hasClass('fullhd') || /4k/i.test(text)) return;
-    const link = normalizeLink($(li).attr('data-link'));
-    if (link) out.push(link);
-  });
-  return uniq(out);
+  return { vidxgoUrl: playerUrl($, pageUrl) };
 }
 
-export function parseMoviePage(html, pageUrl = 'https://altadefinizione-01.fun/') {
+export function parseEpisodeLinks(html, season, episode, pageUrl = 'https://gratis.altadefinizionex.garden/') {
   const $ = parseHtml(html);
-  const guardahdUrl = normalizeLink(
-    $("iframe[src*='guardahd.stream']").first().attr('src') || '',
-    pageUrl
-  );
-  let vidxgoUrl = '';
-  if ($('iframe#vidxgo-player-film').length) {
-    const imdbId = imdbIdFromPage($);
-    if (imdbId) vidxgoUrl = `${VIDXGO}/${imdbId}`;
-  }
-  return { guardahdUrl, vidxgoUrl };
-}
-
-export function parseEpisodeLinks(html, season, episode, pageUrl = 'https://altadefinizione-01.fun/') {
-  const $ = parseHtml(html);
-  const mirrors = [];
   const wantedSeason = toInt(season, 1) || 1;
   const wantedEpisode = toInt(episode, 1) || 1;
-  const pane = $(`#season-${wantedSeason}`);
-  pane.find('ul > li').each((_, li) => {
-    const anchors = $(li).find('a[data-link]');
-    const primary = anchors.filter('[allowfullscreen]').first();
-    const numText = primary.attr('data-num') || '';
-    const number = toInt(numText.split(/x/i).pop(), 0) || toInt(cleanText(primary.text()), 0);
-    if (number !== wantedEpisode) return;
-    anchors.each((_, a) => {
-      const text = cleanText($(a).text());
-      if (/4k/i.test(text)) return;
-      const link = normalizeLink($(a).attr('data-link'), pageUrl);
-      if (link) mirrors.push(link);
-    });
+  const wantedKey = `${wantedSeason}-${wantedEpisode}`;
+  let episodeListed = false;
+  $('[data-episode]').each((_, el) => {
+    if (String($(el).attr('data-episode') || '').trim() === wantedKey) episodeListed = true;
   });
-  let vidxgoUrl = '';
-  if (!mirrors.length && $('iframe#vidxgo-player').length) {
-    const imdbId = imdbIdFromPage($);
-    if (imdbId) vidxgoUrl = `${VIDXGO}/t/${imdbId}/${wantedSeason}/${wantedEpisode}`;
-  }
-  return { mirrors: uniq(mirrors), vidxgoUrl };
-}
-
-async function movieMirrors(html, pageUrl) {
-  const { guardahdUrl, vidxgoUrl } = parseMoviePage(html, pageUrl);
-  const mirrors = [];
-  if (guardahdUrl) {
-    try {
-      const embedHtml = await getText(guardahdUrl, { headers: headers({ Referer: pageUrl }) });
-      mirrors.push(...parseGuardahdMirrors(embedHtml));
-    } catch (err) {
-      console.warn('[AltaDefinizione] guardahd failed:', err.message);
+  const listedSeasons = [];
+  $('.dropdown.seasons .dropdown-menu span').each((_, el) => {
+    const match = cleanText($(el).text()).match(/Stagione\s+(\d+)/i);
+    if (match) listedSeasons.push(toInt(match[1], 0));
+  });
+  const src = playerUrl($, pageUrl);
+  const match = src.match(/^https?:\/\/v\.vidxgo\.co\/([^/?#]+)\/(\d+)\/(\d+)(?:\?([^#]*))?/i);
+  if (!match) return { vidxgoUrl: '' };
+  const currentSeason = toInt(match[2], 0);
+  if (!episodeListed) {
+    if (!listedSeasons.includes(wantedSeason) || listedSeasons.length === 1 || currentSeason === wantedSeason) {
+      return { vidxgoUrl: '' };
     }
   }
-  if (vidxgoUrl) mirrors.push(vidxgoUrl);
-  return uniq(mirrors);
-}
-
-async function extractDropload(url) {
-  const html = await getText(url, { headers: headers({ Referer: 'https://dropload.pro/' }) });
-  let unpacked = html;
-  let videoUrl = '';
-  for (let i = 0; i < 5; i++) {
-    const next = unpackJs(unpacked);
-    if (next === unpacked) break;
-    unpacked = next;
-    const match = unpacked.match(/file\s*:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/);
-    if (match) {
-      videoUrl = match[1];
-      break;
-    }
-  }
-  if (!videoUrl) {
-    const match = decodeJsEscapes(unpacked).match(/https?:\/\/[^"'\s<>\\]+?\.(?:m3u8|mp4)[^"'\s<>\\]*/i);
-    if (match) videoUrl = match[0];
-  }
-  return videoUrl;
-}
-
-async function resolveMirror(url, referer) {
-  const streams = [];
-  try {
-    const generic = await extractEmbed(url, {
-      headers: headers({ Referer: referer || url }),
-      referer: referer || url,
-      timeout: 15000,
-    });
-    if (generic?.url) {
-      const stream = makeStream({
-        url: generic.url,
-        name: 'AltaDefinizione',
-        provider: 'AltaDefinizione',
-        audio: 'ITA',
-        title: generic.extractor === 'embed' ? 'Server' : generic.extractor,
-        quality: 'Auto',
-        type: generic.type,
-        headers: generic.headers,
-      });
-      if (stream) return [stream];
-    }
-    if (/dropload\./i.test(url)) {
-      const videoUrl = await extractDropload(url);
-      if (videoUrl) {
-        streams.push(makeStream({
-          url: videoUrl,
-          name: 'AltaDefinizione',
-          provider: 'AltaDefinizione',
-          audio: 'ITA',
-          title: 'Dropload',
-          quality: 'Auto',
-          type: /\.m3u8(\?|$)/i.test(videoUrl) ? 'hls' : 'mp4',
-          headers: headers({ Referer: url }),
-        }));
-      }
-    }
-  } catch (err) {
-    console.warn('[AltaDefinizione] mirror failed:', url, err.message);
-  }
-  return streams.filter(Boolean);
+  const query = match[4] ? `?${match[4]}` : '';
+  return { vidxgoUrl: `${VIDXGO}/${match[1]}/${wantedSeason}/${wantedEpisode}${query}` };
 }
 
 export async function getStreams(tmdbId, mediaType, season, episode) {
@@ -272,25 +171,43 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       console.warn(`[AltaDefinizione] no match for "${media.title}"`);
       return results;
     }
-    const pageHtml = await getText(match.url, { headers: headers({ Referer: site + '/' }) });
-    let mirrors = [];
+    const pageHtml = await getText(match.url, { headers: headers({ Referer: site + '/' }), html: true });
+    const wantedSeason = media.season || 1;
+    const wantedEpisode = media.episode || 1;
+    let vidxgoUrl = '';
     let episodeTitle = media.title;
     if (media.type === 'tv') {
-      const wantedSeason = media.season || 1;
-      const wantedEpisode = media.episode || 1;
-      const found = parseEpisodeLinks(pageHtml, wantedSeason, wantedEpisode, match.url);
-      mirrors = [...found.mirrors];
-      if (found.vidxgoUrl) mirrors.push(found.vidxgoUrl);
-      if (!mirrors.length) {
+      vidxgoUrl = parseEpisodeLinks(pageHtml, wantedSeason, wantedEpisode, match.url).vidxgoUrl;
+      if (!vidxgoUrl) {
         console.warn(`[AltaDefinizione] S${wantedSeason}E${wantedEpisode} not found for "${media.title}"`);
         return results;
       }
       episodeTitle = `S${wantedSeason}E${wantedEpisode}`;
     } else {
-      mirrors = await movieMirrors(pageHtml, match.url);
+      vidxgoUrl = parseMoviePage(pageHtml, match.url).vidxgoUrl;
     }
-    const resolved = await mapLimit(uniq(mirrors), 3, (mirror) => resolveMirror(mirror, match.url));
-    for (const streams of resolved) if (streams?.length) results.push(...streams);
+    if (!vidxgoUrl) {
+      console.warn(`[AltaDefinizione] no VidxGo player for "${media.title}"`);
+      return results;
+    }
+    const resolved = await extractEmbed(vidxgoUrl, {
+      headers: headers({ Referer: site + '/' }),
+      referer: site + '/',
+      timeout: 15000,
+    });
+    if (resolved?.url) {
+      const stream = makeStream({
+        url: resolved.url,
+        name: 'AltaDefinizione',
+        provider: 'AltaDefinizione',
+        audio: 'ITA',
+        title: resolved.extractor === 'vidxgo' ? 'VidxGo' : (resolved.extractor || 'Server'),
+        quality: 'Auto',
+        type: resolved.type,
+        headers: resolved.headers,
+      });
+      if (stream) results.push(stream);
+    }
     return finalizeStreams(results, { provider: 'AltaDefinizione', audio: 'ITA', episodeTitle });
   } catch (err) {
     console.warn('[AltaDefinizione]', err?.message || err);

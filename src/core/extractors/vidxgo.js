@@ -51,7 +51,7 @@ export async function extractVidxGo(url, options = {}) {
   const target = String(url || '');
   if (!/vidxgo\./i.test(target)) return null;
   try {
-    const isTv = /\/t\//i.test(target);
+    const isTv = /\/t\//i.test(target) || /v\.vidxgo\.co\/[^/?#]+\/\d+\/\d+(?:[/?#]|$)/i.test(target);
     // Token refresh is not scheduled here (no timers on TV); the returned URL carries
     // its short-lived token.
     const html = await getText(target, {
@@ -66,8 +66,8 @@ export async function extractVidxGo(url, options = {}) {
     const source = parseVidxGo(html, target);
     if (!source) return null;
     return embedResult(source, target, { ...options, referer: `${ORIGIN}/` }, 'vidxgo', {
-      origin: ORIGIN,
-      referer: `${ORIGIN}/`,
+      Origin: ORIGIN,
+      Referer: `${ORIGIN}/`,
       'sec-fetch-dest': 'empty',
       'sec-fetch-site': 'cross-site',
     });

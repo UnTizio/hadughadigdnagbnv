@@ -43,13 +43,12 @@
     {
       "id": "animeunion",
       "name": "AnimeUnion",
-      "description": "Anime da AnimeUnion (best-effort: Cloudflare may block)",
+      "description": "Anime da AnimeUnion",
       "version": "1.0.0",
       "author": "Local conversion",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/animeunion.js",
       "enabled": true,
-      "limited": true,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -99,33 +98,30 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/cb01.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
     {
       "id": "guardaplay",
       "name": "GuardaPlay",
-      "description": "Film e serie TV da GuardaPlay (best-effort: Cloudflare may block)",
+      "description": "Film e serie TV da GuardaPlay",
       "version": "1.0.0",
       "author": "Local conversion",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/guardaplay.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
     {
       "id": "guardaserie",
       "name": "GuardaSerie",
-      "description": "Serie TV da GuardaSerie (best-effort: VixSrc token flow)",
+      "description": "Serie TV da GuardaSerie",
       "version": "1.0.0",
       "author": "Local conversion",
       "supportedTypes": ["tv"],
       "filename": "providers/guardaserie.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8"],
       "contentLanguage": ["it"]
     },
@@ -138,7 +134,6 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/onlineserietv.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -151,7 +146,6 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/ilgeniodellostreaming.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -164,7 +158,6 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/videasy.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8", "mp4"],
       "contentLanguage": ["it"]
     },
@@ -189,7 +182,6 @@
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/streamingcommunity.js",
       "enabled": true,
-      "limited": false,
       "formats": ["m3u8"],
       "contentLanguage": ["it"]
     }

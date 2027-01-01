@@ -27,5 +27,5 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
   } catch (err) {
     console.warn('[VixSrc]', err?.message || err);
   }
-  return finalizeStreams(results, { provider: 'VixSrc', audio: 'DUB' });
+  return finalizeStreams(results, { provider: 'VixSrc', audio: 'DUB', probeQuality: false });
 }

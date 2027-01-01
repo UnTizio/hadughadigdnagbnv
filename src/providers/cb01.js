@@ -24,9 +24,9 @@ let rootPromise = null;
 
 async function probeRoot(root) {
   try {
-    const res = await get(root + '/', { headers: headers() });
+    const res = await get(root + '/', { headers: headers(), html: true });
     const html = res.text || '';
-    if (!res.ok || /Sito Illegale/i.test(html)) return '';
+    if (!res.ok) return '';
     if (!/sequex-(?:one-columns|main-container)|class=["'][^"']*\bpost\b/i.test(html)) return '';
     const origin = String(res.url || root).match(/^https?:\/\/[^/]+/i);
     return origin ? origin[0] : root;
@@ -101,7 +101,7 @@ async function findCandidates(root, media) {
   const isTv = media.type === 'tv';
   const searchFn = async (query) => {
     const base = isTv ? `${root}/serietv/` : `${root}/`;
-    const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + '/' }) });
+    const html = await getText(withQuery(base, { s: query.trim() }), { headers: headers({ Referer: root + '/' }), html: true });
     return parsePosts(html).map((post) => {
       const permalink = absoluteUrl(root + '/', post.permalink);
       return {
@@ -199,7 +199,7 @@ export function parseEpisodes(html) {
 }
 
 async function folderEpisodes(folder) {
-  const html = await getText(folder.url, { headers: headers() });
+  const html = await getText(folder.url, { headers: headers(), html: true });
   const $ = parseHtml(html);
   const out = [];
   let index = 0;
@@ -275,7 +275,7 @@ async function resolveUprot(url) {
   if (/\/msf\//i.test(url)) candidates.push(url.replace(/\/msf\//i, '/mse/'));
   for (const candidate of candidates) {
     try {
-      const html = await getText(candidate, { headers: headers(), timeout: 12000 });
+      const html = await getText(candidate, { headers: headers(), html: true, timeout: 12000 });
       const decoded = decodeUprotHtml(html);
       if (decoded) return decoded;
     } catch (_) {
@@ -308,7 +308,7 @@ async function bypassStayOnline(link) {
   };
   if (!linkId) {
     try {
-      pageHtml = await getText(link, { headers: headers() });
+      pageHtml = await getText(link, { headers: headers(), html: true });
       const idMatch = pageHtml.match(/var\s+linkId\s*=\s*["']([^"']+)["']/);
       if (idMatch) linkId = idMatch[1];
     } catch (_) {
@@ -408,7 +408,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
     for (const candidate of candidates.slice(0, 3)) {
       const item = candidate.item;
       try {
-        const pageHtml = await getText(item.url, { headers: headers({ Referer: root + '/' }) });
+        const pageHtml = await getText(item.url, { headers: headers({ Referer: root + '/' }), html: true });
         if (media.type === 'tv') {
           const found = await findEpisode(pageHtml, wantedSeason, wantedEpisode);
           if (!found) continue;

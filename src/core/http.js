@@ -86,6 +86,15 @@ function hasHeader(headers, name) {
   return Object.keys(headers).some((key) => key.toLowerCase() === lower);
 }
 
+function secFetchSite(referer, target) {
+  if (!referer) return 'none';
+  try {
+    return new URL(referer).origin === new URL(target).origin ? 'same-origin' : 'cross-site';
+  } catch (_) {
+    return 'none';
+  }
+}
+
 function withTimeout(promise, ms, url) {
   if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return promise;
   let timer;
@@ -122,6 +131,7 @@ export async function request(url, options = {}) {
     followRedirects,
     maxRedirects = 5,
     throwOnError = false,
+    html = false,
   } = options;
 
   let currentUrl = String(url);
@@ -135,8 +145,20 @@ export async function request(url, options = {}) {
   for (let hop = 0; ; hop++) {
     const requestHeaders = { ...currentHeaders };
     if (!hasHeader(requestHeaders, 'user-agent')) setHeader(requestHeaders, 'User-Agent', DEFAULT_UA);
-    if (!hasHeader(requestHeaders, 'accept')) setHeader(requestHeaders, 'Accept', '*/*');
     if (!hasHeader(requestHeaders, 'accept-language')) setHeader(requestHeaders, 'Accept-Language', 'it-IT,it;q=0.9,en;q=0.7');
+    if (html) {
+      if (!hasHeader(requestHeaders, 'accept')) {
+        setHeader(requestHeaders, 'Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8');
+      }
+      if (!hasHeader(requestHeaders, 'upgrade-insecure-requests')) setHeader(requestHeaders, 'Upgrade-Insecure-Requests', '1');
+      if (!hasHeader(requestHeaders, 'sec-fetch-dest')) setHeader(requestHeaders, 'Sec-Fetch-Dest', 'document');
+      if (!hasHeader(requestHeaders, 'sec-fetch-mode')) setHeader(requestHeaders, 'Sec-Fetch-Mode', 'navigate');
+      if (!hasHeader(requestHeaders, 'sec-fetch-site')) {
+        setHeader(requestHeaders, 'Sec-Fetch-Site', secFetchSite(headerValue(requestHeaders, 'referer'), currentUrl));
+      }
+    } else if (!hasHeader(requestHeaders, 'accept')) {
+      setHeader(requestHeaders, 'Accept', '*/*');
+    }
     if (jar) {
       const cookie = jar.header();
       if (cookie) setHeader(requestHeaders, 'Cookie', cookie);

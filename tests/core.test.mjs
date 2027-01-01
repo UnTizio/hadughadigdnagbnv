@@ -140,6 +140,27 @@ test('finalizeStreams orders 1080p before Auto before 720p', async () => {
   assert.deepEqual(out.map((stream) => stream.quality), ['2160p', '1080p', 'Auto', '720p']);
 });
 
+test('finalizeStreams skips the quality lookup when probeQuality is false', async () => {
+  const previousFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response('#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080\n1080.m3u8', { status: 200 });
+    };
+    const stream = makeStream({ url: 'https://cdn.test/playlist/1', quality: 'Auto', provider: 'VixSrc', audio: 'DUB' });
+    const out = await finalizeStreams([stream], { probeQuality: false });
+    assert.equal(calls, 0);
+    assert.equal(out[0].quality, 'Auto');
+
+    const probed = await finalizeStreams([makeStream({ url: 'https://cdn.test/playlist/2', quality: 'Auto' })]);
+    assert.equal(calls, 1);
+    assert.equal(probed[0].quality, '1080p');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('resolveMedia survives missing series coordinates and non-TMDB anime ids', async () => {
   const previousFetch = globalThis.fetch;
   globalThis.TMDB_API_KEY = 'test-key';
@@ -247,6 +268,39 @@ test('request works without timer globals and reads get-only headers', async () 
   }
 });
 
+test('request gives HTML page fetches browser navigation headers', async () => {
+  const previousFetch = globalThis.fetch;
+  const sent = [];
+  try {
+    globalThis.fetch = async (_url, init) => {
+      sent.push(init.headers);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => '<html></html>',
+      };
+    };
+    await request('https://cb01.test/?s=matrix', { html: true, referer: 'https://cb01.test/' });
+    assert.equal(sent[0].Accept, 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8');
+    assert.equal(sent[0]['Upgrade-Insecure-Requests'], '1');
+    assert.equal(sent[0]['Sec-Fetch-Dest'], 'document');
+    assert.equal(sent[0]['Sec-Fetch-Mode'], 'navigate');
+    assert.equal(sent[0]['Sec-Fetch-Site'], 'same-origin');
+
+    await request('https://cb01.test/page', { html: true, referer: 'https://other.test/' });
+    assert.equal(sent[1]['Sec-Fetch-Site'], 'cross-site');
+    await request('https://cb01.test/page', { html: true });
+    assert.equal(sent[2]['Sec-Fetch-Site'], 'none');
+
+    await request('https://api.test/data');
+    assert.equal(sent[3].Accept, '*/*');
+    assert.equal(sent[3]['Sec-Fetch-Dest'], undefined);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('manifest lists every source provider with a built bundle', async () => {
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
   const ids = manifest.scrapers.map((s) => s.id).sort();
@@ -257,6 +311,8 @@ test('manifest lists every source provider with a built bundle', async () => {
   for (const entry of manifest.scrapers) {
     assert.match(entry.filename, /^providers\/[a-z0-9]+\.js$/);
     assert.ok(!/github/i.test(JSON.stringify(entry)));
+    assert.equal(entry.limited, undefined, `${entry.id} still has a limited flag`);
+    assert.doesNotMatch(entry.description || '', /cloudflare|agcom/i, `${entry.id} still advertises blocking`);
   }
 });
 
@@ -356,32 +412,62 @@ test('CB01 parsers read current movie and series markup', async () => {
   assert.equal(posts[0].title, 'The Twin (2027) [HD]');
 });
 
-test('AltaDefinizione parsers read current DLE cards, mirrors and episodes', async () => {
-  const { parseSearchCards, parseMoviePage, parseGuardahdMirrors, parseEpisodeLinks } = await import('../src/providers/altadefinizione.js');
-  const cardHtml = `<div id="dle-content"><div class="boxgrid caption"><div class="cover boxcaption"><h2><a href="/the-twin-streaming.html">The Twin (2027)</a></h2></div><div class="ml-cat"><a href="/film/">Film</a></div></div><div class="boxgrid caption"><div class="cover boxcaption"><h2><a href="/serie-tv/some-show/">Some Show</a></h2></div><div class="se_num">S1</div></div></div>`;
-  const cards = parseSearchCards(cardHtml, 'https://altadefinizione-01.fun');
+test('AltaDefinizione parsers read current cards, movie players and episodes', async () => {
+  const { parseSearchCards, parseMoviePage, parseEpisodeLinks } = await import('../src/providers/altadefinizione.js');
+  const site = 'https://gratis.altadefinizionex.garden';
+  const cardHtml = `<a class="movie" data-title="The Twin" data-year="2027" data-link="/serie-tv/45828-the-twin-streaming.html"><img src="poster.jpg"></a><a class="movie" data-title="Doppio misto" data-year="1986" data-link="/commedia/45827-doppio-misto-streaming.html"></a>`;
+  const cards = parseSearchCards(cardHtml, site);
   assert.equal(cards.length, 2);
   assert.equal(cards[0].title, 'The Twin');
   assert.equal(cards[0].year, 2027);
-  assert.equal(cards[0].isTv, false);
-  assert.equal(cards[0].url, 'https://altadefinizione-01.fun/the-twin-streaming.html');
-  assert.equal(cards[1].isTv, true);
+  assert.equal(cards[0].isTv, true);
+  assert.equal(cards[0].url, `${site}/serie-tv/45828-the-twin-streaming.html`);
+  assert.equal(cards[1].title, 'Doppio misto');
+  assert.equal(cards[1].isTv, false);
 
-  const movieHtml = `<script>var imdb = 'tt1234567';</script><iframe src="https://guardahd.stream/embed/abc"></iframe><iframe id="vidxgo-player-film"></iframe>`;
-  const movie = parseMoviePage(movieHtml, 'https://altadefinizione-01.fun/the-twin-streaming.html');
-  assert.equal(movie.guardahdUrl, 'https://guardahd.stream/embed/abc');
-  assert.equal(movie.vidxgoUrl, 'https://v.vidxgo.co/tt1234567');
+  const movieHtml = `<iframe src="https://v.vidxgo.co/0196509?content=trailer&player=false"></iframe><div class="player-embed"><iframe src="https://v.vidxgo.co/0196509" allowFullScreen></iframe></div>`;
+  assert.deepEqual(parseMoviePage(movieHtml, `${site}/commedia/45827-doppio-misto-streaming.html`), {
+    vidxgoUrl: 'https://v.vidxgo.co/0196509',
+  });
+  assert.deepEqual(parseMoviePage('<iframe src="https://v.vidxgo.co/0196509?content=trailer&player=false"></iframe>'), { vidxgoUrl: '' });
+  assert.deepEqual(parseMoviePage('<div class="player-embed"></div>'), { vidxgoUrl: '' });
 
-  const guardHtml = `<ul class="_player-mirrors"><li data-link="//dropload.pro/e/abc">Dropload</li><li class="fullhd" data-link="https://supervideo.test/4k">Supervideo 4K</li><li data-link="https://vidsrc.test/embed">Vidsrc</li></ul>`;
-  assert.deepEqual(parseGuardahdMirrors(guardHtml), ['https://dropload.pro/e/abc', 'https://vidsrc.test/embed']);
+  const seriesHtml = `<iframe src="https://v.vidxgo.co/30495117?content=trailer&player=false"></iframe><div class="player-embed"><iframe src="https://v.vidxgo.co/30495117/1/1?se=0"></iframe></div><div class="dropdown seasons"><div class="dropdown-menu"><span class="dropdown-item active">Stagione 1</span><span class="dropdown-item">Stagione 2</span></div></div><div class="dropdown episodes"><span data-episode="1-1" class="dropdown-item active">Episodio 1</span><span data-episode="1-2" class="dropdown-item">Episodio 2</span></div>`;
+  assert.deepEqual(parseEpisodeLinks(seriesHtml, 1, 2, `${site}/serie-tv/45828-the-twin-streaming.html`), {
+    vidxgoUrl: 'https://v.vidxgo.co/30495117/1/2?se=0',
+  });
+  assert.deepEqual(parseEpisodeLinks(seriesHtml, 1, 3, `${site}/serie-tv/45828-the-twin-streaming.html`), {
+    vidxgoUrl: '',
+  });
+  assert.deepEqual(parseEpisodeLinks(seriesHtml, 2, 1, `${site}/serie-tv/45828-the-twin-streaming.html`), {
+    vidxgoUrl: 'https://v.vidxgo.co/30495117/2/1?se=0',
+  });
+  assert.deepEqual(parseEpisodeLinks(seriesHtml, 3, 1, `${site}/serie-tv/45828-the-twin-streaming.html`), {
+    vidxgoUrl: '',
+  });
+});
 
-  const epHtml = `<div id="season-1"><ul><li><a allowfullscreen data-link="https://dropload.pro/e/one" data-num="1x01">1</a><div class="mirrors"><a data-link="https://guardahd.stream/embed/ep1">Guardahd</a><a data-link="https://dropload.pro/e/one">Dropload</a></div></li><li><a allowfullscreen data-link="https://dropload.pro/e/two" data-num="1x02">2</a></li></ul></div>`;
-  const epOne = parseEpisodeLinks(epHtml, 1, 1, 'https://altadefinizione-01.fun/serie-tv/show/');
-  assert.deepEqual(epOne.mirrors, ['https://dropload.pro/e/one', 'https://guardahd.stream/embed/ep1']);
-  const epTwo = parseEpisodeLinks(epHtml, 1, 2, 'https://altadefinizione-01.fun/serie-tv/show/');
-  assert.deepEqual(epTwo.mirrors, ['https://dropload.pro/e/two']);
-  const vidxgoHtml = `<iframe id="vidxgo-player"></iframe><script>var imdb = 'tt7654321';</script>`;
-  assert.deepEqual(parseEpisodeLinks(vidxgoHtml, 2, 5), { mirrors: [], vidxgoUrl: 'https://v.vidxgo.co/t/tt7654321/2/5' });
+test('AltaDefinizione search sends the query parameter the site accepts', async () => {
+  const { searchSite } = await import('../src/providers/altadefinizione.js');
+  const previousFetch = globalThis.fetch;
+  let sentUrl = '';
+  try {
+    globalThis.fetch = async (url) => {
+      sentUrl = String(url);
+      return new Response('<a class="movie" data-title="Matrix" data-year="1999" data-link="/azione/2084-matrix-streaming.html"></a>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    };
+    const cards = await searchSite('https://gratis.altadefinizionex.garden', 'Matrix');
+    const params = new URL(sentUrl).searchParams;
+    assert.equal(params.get('q'), 'Matrix');
+    assert.equal(params.get('story'), null);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].title, 'Matrix');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });
 
 test('parseVidxGo decodes JSON and XOR script payloads', async () => {
@@ -394,4 +480,36 @@ test('parseVidxGo decodes JSON and XOR script payloads', async () => {
   const filler = '<script>(function() { var x = 1; })();</script>';
   const target = `<script>(function() { var k = "${key}"; var d = atob("${encoded}"); })();</script>`;
   assert.equal(parseVidxGo(filler.repeat(4) + target), 'https://cdn.test/film.m3u8?token=2');
+});
+
+test('extractVidxGo sends TV requests without an iframe destination', async () => {
+  const { extractVidxGo } = await import('../src/core/extractors/vidxgo.js');
+  const previousFetch = globalThis.fetch;
+  let requestHeaders;
+  try {
+    globalThis.fetch = async (_url, init) => {
+      requestHeaders = init.headers;
+      return new Response('{"url":"https://cdn.test/series.m3u8"}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const tv = await extractVidxGo('https://v.vidxgo.co/30495117/1/2?se=0', {
+      referer: 'https://gratis.altadefinizionex.garden/',
+    });
+    assert.equal(tv.url, 'https://cdn.test/series.m3u8');
+    assert.equal(tv.headers.Referer, 'https://v.vidxgo.co/');
+    assert.equal(tv.headers.Origin, 'https://v.vidxgo.co');
+    assert.equal(tv.headers['sec-fetch-dest'], 'empty');
+    assert.equal(tv.headers.referer, undefined);
+    assert.equal(tv.headers.origin, undefined);
+    assert.equal(requestHeaders['sec-fetch-dest'], undefined);
+
+    await extractVidxGo('https://v.vidxgo.co/0196509', {
+      referer: 'https://gratis.altadefinizionex.garden/',
+    });
+    assert.equal(requestHeaders['sec-fetch-dest'], 'iframe');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });
