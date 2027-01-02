@@ -399,14 +399,19 @@ test('CB01 parsers read current movie and series markup', async () => {
   assert.deepEqual(movieLinks.map((l) => l.label), ['Maxstream', 'Mixdrop']);
 
   const seriesHtml = `<h1>The Twin</h1><div class="sp-wrap"><div class="sp-head">STAGIONE 1 - ITA - HD</div><div class="sp-body"><p><strong></strong></p><p>1×01 – <a href="https://stayonline.pro/l/m5250/">Maxstream</a> – <a href="https://stayonline.pro/l/Qyly3/">Mixdrop</a></p><p>1×02 – <a href="https://stayonline.pro/l/1MzMp/">Maxstream</a> – <a href="https://stayonline.pro/l/k828x/">Mixdrop</a></p></div></div><div class="sp-wrap"><div class="sp-head">TUTTE LE STAGIONI</div></div>`;
-  const episodes = parseEpisodes(seriesHtml);
+  const episodes = parseEpisodes(seriesHtml, 'https://cb01one.space');
   assert.equal(episodes.length, 2);
   assert.equal(episodes[1].season, 1);
   assert.equal(episodes[1].episode, 2);
   assert.deepEqual(episodes[1].servers.map((s) => s.url), ['https://stayonline.pro/l/1MzMp/', 'https://stayonline.pro/l/k828x/']);
   assert.deepEqual(episodes[1].servers.map((s) => s.label), ['Maxstream', 'Mixdrop']);
 
-  const postHtml = `<div class="sequex-one-columns"><article class="post"><script>var post = {"title":"The Twin (2027) [HD]","permalink":"https://cb01one.digital/the-twin/"};</script></article></div>`;
+  const folderHtml = `<div class="sp-wrap"><div class="sp-head">STAGIONE 1 - ITA - HD</div><div class="sp-body"><p><a href="/msfld/abc">Folder</a></p></div></div>`;
+  const folderEpisodes = parseEpisodes(folderHtml, 'https://cb01one.space');
+  assert.equal(folderEpisodes.length, 1);
+  assert.equal(folderEpisodes[0].folder, 'https://cb01one.space/msfld/abc');
+
+  const postHtml = `<div class="sequex-one-columns"><article class="post"><script>var post = {"title":"The Twin (2027) [HD]","permalink":"https://cb01one.space/the-twin/"};</script></article></div>`;
   const posts = parsePosts(postHtml);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].title, 'The Twin (2027) [HD]');
@@ -482,13 +487,133 @@ test('parseVidxGo decodes JSON and XOR script payloads', async () => {
   assert.equal(parseVidxGo(filler.repeat(4) + target), 'https://cdn.test/film.m3u8?token=2');
 });
 
-test('extractVidxGo sends TV requests without an iframe destination', async () => {
+function xorBase64Text(plain, key) {
+  const raw = Array.from(plain, (ch, i) => String.fromCharCode(ch.charCodeAt(0) ^ key.charCodeAt(i % key.length))).join('');
+  return Buffer.from(raw, 'binary').toString('base64');
+}
+
+test('extractVidxGo runs the /bt and /t flow with browser headers', async () => {
   const { extractVidxGo } = await import('../src/core/extractors/vidxgo.js');
   const previousFetch = globalThis.fetch;
-  let requestHeaders;
+  const calls = [];
+  const key = 'k3y';
+  const encoded = xorBase64Text(`var MODE = 'mv'; const PAGE_PS = "1798840915.1234"; const currentSrc = "";`, key);
+  const html = '<script>(function(){var z=1;})();</script>'.repeat(3)
+    + `<script>(function(){ var k = "${key}", d = atob("${encoded}"); })();</script>`;
   try {
-    globalThis.fetch = async (_url, init) => {
-      requestHeaders = init.headers;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      calls.push({ url, method: init.method || 'GET', headers: init.headers || {} });
+      if (url === 'https://v.vidxgo.co/0196509') {
+        return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (url === 'https://v.vidxgo.co/bt/0196509') {
+        return new Response('{"b":"bt-token-1"}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url === 'https://v.vidxgo.co/t/0196509') {
+        return new Response('{"url":"https://cdn.v1.media-1.d2b.you/abc/master.m3u8","expire":1798841094}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    const movie = await extractVidxGo('https://v.vidxgo.co/0196509', {
+      referer: 'https://gratis.altadefinizionex.garden/',
+    });
+    assert.equal(calls.length, 3);
+    const [pageCall, btCall, tCall] = calls;
+    assert.equal(pageCall.url, 'https://v.vidxgo.co/0196509');
+    assert.equal(pageCall.headers['sec-fetch-dest'], 'iframe');
+    assert.equal(pageCall.headers['sec-fetch-mode'], 'navigate');
+    assert.equal(pageCall.headers['sec-fetch-site'], 'cross-site');
+    assert.equal(pageCall.headers.referer, 'https://gratis.altadefinizionex.garden/');
+    assert.match(pageCall.headers['user-agent'], /Chrome\/131/);
+
+    assert.equal(btCall.url, 'https://v.vidxgo.co/bt/0196509');
+    assert.equal(btCall.method, 'POST');
+    assert.equal(btCall.headers['x-pt'], '1798840915.1234');
+    assert.match(btCall.headers['x-cs'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    assert.equal(btCall.headers.origin, 'https://v.vidxgo.co');
+    assert.equal(btCall.headers.referer, 'https://v.vidxgo.co/0196509');
+    assert.equal(btCall.headers['sec-fetch-dest'], 'empty');
+    assert.equal(btCall.headers['sec-fetch-mode'], 'cors');
+    assert.equal(btCall.headers['sec-fetch-site'], 'same-origin');
+
+    assert.equal(tCall.url, 'https://v.vidxgo.co/t/0196509');
+    assert.equal(tCall.method, 'GET');
+    assert.equal(tCall.headers['x-cs'], btCall.headers['x-cs']);
+    assert.equal(tCall.headers['x-bt'], 'bt-token-1');
+    assert.equal(tCall.headers['x-opq'], '1');
+    assert.equal(tCall.headers['x-pr'], '');
+    assert.equal(tCall.headers.accept, 'application/json, text/plain, */*');
+
+    assert.equal(movie.url, 'https://cdn.v1.media-1.d2b.you/abc/master.m3u8');
+    assert.equal(movie.type, 'hls');
+    assert.equal(movie.headers.Referer, 'https://v.vidxgo.co/');
+    assert.equal(movie.headers.Origin, 'https://v.vidxgo.co');
+    assert.equal(movie.headers['sec-fetch-dest'], 'empty');
+    assert.equal(movie.headers['sec-fetch-mode'], 'cors');
+    assert.equal(movie.headers['sec-fetch-site'], 'cross-site');
+    assert.match(movie.headers['User-Agent'], /Chrome\/131/);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('extractVidxGo uses the TV content path for page, /bt and /t', async () => {
+  const { extractVidxGo } = await import('../src/core/extractors/vidxgo.js');
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  const key = 'tvkey';
+  const encoded = xorBase64Text('const PAGE_PS = "1798840999.5678";', key);
+  const html = `<script>(function(){ var k = "${key}", d = atob("${encoded}"); })();</script>`;
+  try {
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      calls.push({ url, method: init.method || 'GET', headers: init.headers || {} });
+      if (url === 'https://v.vidxgo.co/30495117/1/2?se=0') {
+        return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (url === 'https://v.vidxgo.co/bt/30495117/1/2') {
+        return new Response('{"b":"tv-bt"}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url === 'https://v.vidxgo.co/t/30495117/1/2') {
+        return new Response('{"url":"https://cdn.v1.media-2.d2b.you/tv/master.m3u8"}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    const tv = await extractVidxGo('https://v.vidxgo.co/30495117/1/2?se=0', {
+      referer: 'https://gratis.altadefinizionex.garden/',
+    });
+    assert.deepEqual(calls.map((call) => call.url), [
+      'https://v.vidxgo.co/30495117/1/2?se=0',
+      'https://v.vidxgo.co/bt/30495117/1/2',
+      'https://v.vidxgo.co/t/30495117/1/2',
+    ]);
+    assert.equal(calls[0].headers['sec-fetch-dest'], 'iframe');
+    assert.equal(calls[1].headers.referer, 'https://v.vidxgo.co/30495117/1/2');
+    assert.equal(calls[2].headers['x-bt'], 'tv-bt');
+    assert.equal(tv.url, 'https://cdn.v1.media-2.d2b.you/tv/master.m3u8');
+    assert.equal(tv.headers.Referer, 'https://v.vidxgo.co/');
+    assert.equal(tv.headers.Origin, 'https://v.vidxgo.co');
+    assert.equal(tv.headers.referer, undefined);
+    assert.equal(tv.headers.origin, undefined);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('extractVidxGo falls back to an inline media URL without page proof', async () => {
+  const { extractVidxGo } = await import('../src/core/extractors/vidxgo.js');
+  const previousFetch = globalThis.fetch;
+  const urls = [];
+  try {
+    globalThis.fetch = async (input) => {
+      urls.push(String(input));
       return new Response('{"url":"https://cdn.test/series.m3u8"}', {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -497,18 +622,10 @@ test('extractVidxGo sends TV requests without an iframe destination', async () =
     const tv = await extractVidxGo('https://v.vidxgo.co/30495117/1/2?se=0', {
       referer: 'https://gratis.altadefinizionex.garden/',
     });
+    assert.deepEqual(urls, ['https://v.vidxgo.co/30495117/1/2?se=0']);
     assert.equal(tv.url, 'https://cdn.test/series.m3u8');
     assert.equal(tv.headers.Referer, 'https://v.vidxgo.co/');
     assert.equal(tv.headers.Origin, 'https://v.vidxgo.co');
-    assert.equal(tv.headers['sec-fetch-dest'], 'empty');
-    assert.equal(tv.headers.referer, undefined);
-    assert.equal(tv.headers.origin, undefined);
-    assert.equal(requestHeaders['sec-fetch-dest'], undefined);
-
-    await extractVidxGo('https://v.vidxgo.co/0196509', {
-      referer: 'https://gratis.altadefinizionex.garden/',
-    });
-    assert.equal(requestHeaders['sec-fetch-dest'], 'iframe');
   } finally {
     globalThis.fetch = previousFetch;
   }

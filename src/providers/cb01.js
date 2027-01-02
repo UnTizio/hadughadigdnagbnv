@@ -7,7 +7,7 @@ import { extractEmbed } from '../core/extractors/index.js';
 import { toInt, uniq, mapLimit, decodeBase64 } from '../core/util.js';
 
 const SITE_CANDIDATES = [
-  'https://cb01one.digital',
+  'https://cb01one.space',
   'https://cb01official.uno',
   'https://cb01one.com',
   'https://cb01one.org',
@@ -171,7 +171,7 @@ function parseServerAnchors($, container) {
   return servers;
 }
 
-export function parseEpisodes(html) {
+export function parseEpisodes(html, root = 'https://cb01one.space') {
   const $ = parseHtml(html);
   const episodes = [];
   $('.sp-wrap').each((seasonIndex, wrap) => {
@@ -192,7 +192,7 @@ export function parseEpisodes(html) {
     });
     body.find('a[href*="/msfld/"]').each((_, a) => {
       const href = ($(a).attr('href') || '').trim();
-      if (href) episodes.push({ season: range.start, seasonEnd: range.end, folder: absoluteUrl('https://cb01one.digital/', href) });
+      if (href) episodes.push({ season: range.start, seasonEnd: range.end, folder: absoluteUrl(`${root}/`, href) });
     });
   });
   return episodes;
@@ -222,8 +222,8 @@ async function folderEpisodes(folder) {
   return out;
 }
 
-async function findEpisode(pageHtml, wantedSeason, wantedEpisode) {
-  const episodes = parseEpisodes(pageHtml);
+async function findEpisode(pageHtml, wantedSeason, wantedEpisode, root) {
+  const episodes = parseEpisodes(pageHtml, root);
   let found = episodes.find((ep) => !ep.folder && ep.season === wantedSeason && ep.episode === wantedEpisode);
   if (found) return found;
   const folder = episodes.find((ep) => ep.folder
@@ -410,7 +410,7 @@ export async function getStreams(tmdbId, mediaType, season, episode) {
       try {
         const pageHtml = await getText(item.url, { headers: headers({ Referer: root + '/' }), html: true });
         if (media.type === 'tv') {
-          const found = await findEpisode(pageHtml, wantedSeason, wantedEpisode);
+          const found = await findEpisode(pageHtml, wantedSeason, wantedEpisode, root);
           if (!found) continue;
           html = pageHtml;
           target = found;
